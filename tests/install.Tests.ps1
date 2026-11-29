@@ -222,8 +222,11 @@ Describe 'Unattended answers' {
         (Read-HttpsChoice ([ordered]@{})).Domain | Should -Be 'media.app'
         $env:MEDIA_STACK_HTTPS = 'off'
         (Read-HttpsChoice ([ordered]@{ HTTPS_DOMAIN = 'media.app' })).Domain | Should -Be ''
-        $env:MEDIA_STACK_HTTPS = ''
+        # Unattended with no MEDIA_STACK_HTTPS (an empty value deletes the variable): keep as is.
+        Remove-Item Env:MEDIA_STACK_HTTPS
+        $MediaStackUnattended = $true
         Read-HttpsChoice ([ordered]@{}) | Should -BeNullOrEmpty
+        $MediaStackUnattended = $false
         $env:MEDIA_STACK_HTTPS = 'not a domain'
         { Read-HttpsChoice ([ordered]@{}) } | Should -Throw '*MEDIA_STACK_HTTPS*'
     }

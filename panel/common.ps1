@@ -514,6 +514,8 @@ function Register-MediaStackPanel {
 function Stop-MediaStackPanel {
     # Stops running panel servers (never this process). Returns how many were stopped.
     $stopped = 0
+    # Windows only: elsewhere (the CI runner) there are no panel processes to look for.
+    if (-not (Get-Command Get-CimInstance -ErrorAction Ignore)) { return $stopped }
     try {
         $found = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction Stop |
             Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match '\\panel\\panel\.ps1"?(\s+-Logon)?\s*$' })

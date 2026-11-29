@@ -12,6 +12,11 @@
 
 $MediaStackProject = 'media-stack'
 
+function Write-Utf8File([string]$Path, [string]$Text) {
+    # No byte-order mark, as in install.ps1.
+    [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding $false))
+}
+
 function Write-Step([string]$Text) { Write-Host "`n==> $Text" -ForegroundColor Cyan }
 function Write-Problem([string]$Text) { Write-Host "`n$Text" -ForegroundColor Red }
 
@@ -260,7 +265,7 @@ function Update-HostsFile {
     ) -join "`n"
     # A small script run with -File: an encoded command under RunAs looks like malware to antivirus.
     $script = Join-Path ([IO.Path]::GetTempPath()) ('media-stack-hosts-' + [guid]::NewGuid() + '.ps1')
-    [IO.File]::WriteAllText($script, $command, (New-Object Text.UTF8Encoding $false))
+    Write-Utf8File $script $command
     $shell = (Get-Process -Id $PID).Path
     try {
         Start-Process -FilePath $shell -Verb RunAs -Wait -WindowStyle Hidden -ErrorAction Stop -ArgumentList @(
