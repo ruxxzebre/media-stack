@@ -31,8 +31,36 @@ jobs:
         run: |
           docker compose run --rm configure | tee rerun.log
           grep -q 'Prowlarr: indexers present' rerun.log
-          ! grep -q 'added library' rerun.log
+          if grep -q 'added library' rerun.log; then echo 'second run added a library'; exit 1; fi
           docker compose run --rm --no-deps prepare
+      - name: Uninstall removes the stack and keeps the library
+        env:
+          MEDIA_STACK_YES: "1"
+        run: |
+          label=label=com.docker.compose.project=media-stack
+          data="$RUNNER_TEMP/data"
+          mkdir -p "$data/media/tv"
+          echo keep > "$data/media/tv/episode.mkv"
+          # A copy, so the checkout (and the Logs step) survives; COMPOSE_FILE's relative paths
+          # resolve inside the copy, so `compose down` sees the same files as `compose up`.
+          root="$RUNNER_TEMP/media-stack-uninstall"
+          rm -rf "$root"
+          cp -a . "$root"
+          MEDIA_STACK_ROOT="$root" pwsh -NoProfile -File uninstall.ps1
+          test ! -e "$root"
+          test -z "$(docker ps -aq --filter "$label")"
+          test -z "$(docker volume ls -q --filter "$label")"
+          test -z "$(docker network ls -q --filter "$label")"
+          left="$(docker image ls --format '{{.Repository}}' | grep -E 'linuxserver|jellyfin|flaresolverr|recyclarr' || true)"
+          test -z "$left" || { echo "images left: $left"; exit 1; }
+          test "$(cat "$data/media/tv/episode.mkv")" = keep
+          # With the folder already gone it still cleans up by label.
+          docker network create --label com.docker.compose.project=media-stack leftover-network
+          docker volume create --label com.docker.compose.project=media-stack leftover-volume
+          MEDIA_STACK_ROOT="$root" pwsh -NoProfile -File uninstall.ps1
+          test -z "$(docker volume ls -q --filter "$label")"
+          test -z "$(docker network ls -q --filter "$label")"
+          test -f "$data/media/tv/episode.mkv"
       - name: Logs
         if: failure()
         run: |
@@ -48,7 +76,9 @@ jobs:
         shell: powershell
         run: |
           Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
-          $found = Invoke-ScriptAnalyzer -Path install.ps1 -Severity Warning, Error -ExcludeRule PSAvoidUsingWriteHost, PSUseShouldProcessForStateChangingFunctions
+          $found = 'install.ps1', 'uninstall.ps1' | ForEach-Object {
+            Invoke-ScriptAnalyzer -Path $_ -Severity Warning, Error -ExcludeRule PSAvoidUsingWriteHost, PSUseShouldProcessForStateChangingFunctions
+          }
           $found | Format-Table -AutoSize
           if ($found) { throw 'PSScriptAnalyzer found problems' }
       - name: Tests (Windows PowerShell 5.1, which irm | iex uses)

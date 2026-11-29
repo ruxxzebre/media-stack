@@ -233,6 +233,7 @@ function Install-MediaStack {
     Write-Host '  qBittorrent (torrents)  http://localhost:8080'
     Write-Host "`nSettings: $envPath"
     Write-Host "Library:  $($settings['DATA_DIR'])"
+    Write-Host "`nTo remove it later (the library is kept): irm https://raw.githubusercontent.com/$MediaStackRepo/$MediaStackRef/uninstall.ps1 | iex"
 }
 
 if ($env:MEDIA_STACK_NO_RUN -ne '1') { Install-MediaStack }

@@ -320,12 +320,35 @@ def ensure_indexers(api, tags):
         return []
     profile = min(p['id'] for p in api.request('appprofile'))
     schema = {d['definitionName']: d for d in api.request('indexer/schema')}
+    added = []
     for name in missing:
         indexer = schema[name]
         indexer.pop('id', None)
         indexer.update(enable=True, appProfileId=profile, tags=[tags[t] for t in PUBLIC_INDEXERS[name]])
-        api.request('indexer?forceSave=true', indexer, 'POST')
-    return missing
+        for field in indexer.get('fields', []):
+            # The page preselects the first site address; the API leaves it empty.
+            if field.get('name') == 'baseUrl' and not field.get('value') and field.get('selectOptions'):
+                field['value'] = field['selectOptions'][0]['value']
+        try:
+            api.request('indexer?forceSave=true', indexer, 'POST')
+            added.append(name)
+        except urllib.error.HTTPError as error:
+            # One site must not stop the install; the next run retries it.
+            print('Prowlarr: could not add %s: %s' % (name, validation_errors(error)), flush=True)
+    return added
+
+
+def validation_errors(error):
+    """The field names and messages of a Servarr 400 reply; never the submitted values (keys)."""
+    try:
+        body = json.loads(error.read() or b'null')
+        if isinstance(body, list):
+            return '; '.join('%s: %s' % (e.get('propertyName'), e.get('errorMessage')) for e in body)
+        if isinstance(body, dict) and body.get('message'):
+            return str(body['message'])
+    except (ValueError, OSError):
+        pass
+    return 'HTTP %d' % error.code
 
 
 def configure_prowlarr(prowlarr):
@@ -507,6 +530,8 @@ if __name__ == '__main__':
             raise ValueError('Expected prepare or connect')
     except Exception as error:
         # Responses can contain API keys: report the step, the error class and the HTTP status only.
-        status = ' HTTP %d %s' % (error.code, urllib.parse.urlsplit(error.url).path) if isinstance(error, urllib.error.HTTPError) else ''
+        status = ''
+        if isinstance(error, urllib.error.HTTPError):
+            status = ' HTTP %d %s: %s' % (error.code, urllib.parse.urlsplit(error.url).path, validation_errors(error))
         print('Setup failed at %s: %s%s' % (step, type(error).__name__, status), file=sys.stderr)
         sys.exit(1)

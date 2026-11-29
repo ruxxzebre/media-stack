@@ -63,6 +63,41 @@ site behind a Cloudflare check, give the indexer the `flaresolverr` tag.
 - **Stop or start:** use Docker Desktop's **Containers** page (the `media-stack` group). The stack
   starts again on its own when Docker Desktop starts.
 
+## Removing it
+
+Open **PowerShell** and run:
+
+```powershell
+irm https://raw.githubusercontent.com/ruxxzebre/media-stack/main/uninstall.ps1 | iex
+```
+
+(Or run `uninstall.ps1` from `%USERPROFILE%\media-stack`.) It asks once, then removes:
+
+- the containers, the network, the volumes (every app's settings, the API keys) and the app images,
+- the `%USERPROFILE%\media-stack` folder, including `.env` (the Jellyfin password) and the Mullvad
+  file `gluetun\wireguard\wg0.conf`,
+- any half-unpacked Mullvad files the installer left in the temp folder.
+
+**Your library folder is kept**, with everything in it: downloads, TV and movies. The uninstaller
+prints its path. Delete it yourself if you want the space back.
+
+Two things it cannot do for you:
+
+1. **Revoke the VPN key.** At <https://mullvad.net/account>, open **WireGuard configuration** and
+   remove the device, so it stops counting towards the account's 5.
+2. **Delete the Mullvad file you downloaded** (a `.conf` or `.zip`, probably in Downloads). It holds
+   the same private key.
+
+At the end it offers to uninstall Docker Desktop too, default **No**. Say yes only if nothing else on
+the computer uses Docker: removing it deletes all its containers, images and volumes, not just this
+stack's. Docker Desktop's uninstaller also leaves the WSL feature switched on; if `wsl -l` still
+lists `docker-desktop`, `wsl --unregister docker-desktop` removes it.
+
+If Docker Desktop is not running, start it first; nothing is removed until it is. If the folder is
+already gone, the uninstaller finds the stack's leftovers in Docker by the `media-stack` project
+label. For scripts: `MEDIA_STACK_YES=1` skips the question (and never removes Docker Desktop), and
+`MEDIA_STACK_ROOT` names a different install folder.
+
 ## How it is put together
 
 - [docker-compose.yml](docker-compose.yml): qBittorrent, Prowlarr and FlareSolverr share the VPN
@@ -78,5 +113,5 @@ site behind a Cloudflare check, give the indexer the `flaresolverr` tag.
 - Mullvad has no port forwarding, so other peers can't connect in. Downloading works normally, but
   seeding is weaker than with an open port.
 
-The app settings live in Docker volumes, not in the library folder. Removing the stack with
-`docker compose down -v` deletes those settings; the library folder is never touched.
+The app settings live in Docker volumes, not in the library folder. [Removing it](#removing-it)
+deletes those settings; the library folder is never touched.
