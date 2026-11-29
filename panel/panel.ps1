@@ -723,6 +723,27 @@ function Complete-SetupTail {
     Complete-PanelTask $Task $false "$Done But: $($vpn.Text)" $vpn.Next $vpn
 }
 
+function Get-PanelUpdateRef([string]$Root) {
+    <#
+    What Update installs. An install from a release tag follows the latest published release (never
+    a pre-release, never main); an install from a branch follows that branch. MEDIA_STACK_REF wins.
+    #>
+    if ($env:MEDIA_STACK_REF -match '^[\w./-]+$') { return $env:MEDIA_STACK_REF }
+    $recorded = ''
+    $refFile = Join-Path $Root '.ref'
+    if (Test-Path -LiteralPath $refFile) { $recorded = ([IO.File]::ReadAllText($refFile)).Trim() }
+    if ($recorded -notmatch '^[\w./-]+$') { return $PanelRef }
+    if ($recorded -notmatch '^v\d') { return $recorded }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $release = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$PanelRepo/releases/latest" -ErrorAction Stop
+        if ("$($release.tag_name)" -match '^v\d[\w.-]*$') { return $release.tag_name }
+    } catch {
+        Write-MediaStackLog "No latest release found ($($_.Exception.Message)); staying on $recorded"
+    }
+    $recorded
+}
+
 function Invoke-UpdateTask {
     param($Task, [string]$Root)
     if (-not (Test-PanelDocker $Task)) { return }
@@ -730,7 +751,7 @@ function Invoke-UpdateTask {
     Add-TaskLine $Task 'Downloading the latest installer.'
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $bytes = (New-Object Net.WebClient).DownloadData("https://raw.githubusercontent.com/$PanelRepo/$PanelRef/install.ps1")
+        $bytes = (New-Object Net.WebClient).DownloadData("https://raw.githubusercontent.com/$PanelRepo/$(Get-PanelUpdateRef $Root)/install.ps1")
         [IO.File]::WriteAllBytes($installer, $bytes)
     } catch {
         return Complete-PanelTask $Task $false 'The update could not be downloaded.' 'Check that this computer is online, then press "Update" again.'
@@ -944,7 +965,7 @@ function Invoke-PanelTask {
             }
             'version' {
                 $installed = Get-InstalledCommit $Root
-                $latest = Get-LatestCommit $PanelRepo $PanelRef
+                $latest = Get-LatestCommit $PanelRepo (Get-PanelUpdateRef $Root)
                 $result = [ordered]@{ installed = "$installed"; latest = "$latest"; behind = [bool]($installed -and $latest -and $installed -ne $latest) }
                 if (-not $latest) { return Complete-PanelTask $Task $false 'Could not reach GitHub to check for updates.' '' $result }
                 if (-not $installed) { return Complete-PanelTask $Task $true 'The installed version is not recorded. Press "Update" to be sure you have the latest.' '' $result }

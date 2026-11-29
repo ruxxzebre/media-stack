@@ -78,7 +78,7 @@ function Get-RemovalPlan([string]$Root, [string]$DataDir, [string[]]$Children) {
     }
     if (Test-PathInside $Root $DataDir) {
         $known = '.env', 'gluetun', 'configure', 'recyclarr', 'caddy', 'https', 'panel', 'docker-compose.yml', 'install.ps1',
-            'uninstall.ps1', 'README.md', 'TESTING.md', 'LICENSE', '.commit', 'tests', '.github', '.git', '.gitignore', '.gitattributes'
+            'uninstall.ps1', 'README.md', 'TESTING.md', 'LICENSE', '.commit', '.ref', 'tests', '.github', '.git', '.gitignore', '.gitattributes'
         $delete = @($Children | Where-Object { $_ -in $known })
     } else {
         $delete = @($Children | Where-Object { -not (Test-PathInside $DataDir (Join-Path $Root $_)) })

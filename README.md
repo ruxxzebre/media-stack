@@ -175,3 +175,15 @@ label. For scripts: `MEDIA_STACK_YES=1` skips the question (and never removes Do
 
 The app settings live in Docker volumes, not in the library folder. [Removing it](#removing-it)
 deletes those settings; the library folder is never touched.
+
+## Use it responsibly
+
+- Downloading films or shows without the rights holder's permission is illegal in many countries.
+  A VPN hides your connection, it does not make that legal. What you download is your
+  responsibility.
+- BitTorrent shares what you download with others while it runs (here: until ratio 2 or 7 days).
+- Public torrent sites carry malware disguised as films. qBittorrent here refuses to download
+  programs and shortcuts (`.exe`, `.lnk`, `.bat` and similar), but don't open anything that
+  isn't a video file.
+- Mullvad's terms of service apply to your use of the VPN.
+- This software comes without any warranty; see [LICENSE](LICENSE).

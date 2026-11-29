@@ -709,6 +709,8 @@ function Get-StackSource($State) {
         }
         Copy-Item -Path (Join-Path $source.FullName '*') -Destination $root -Recurse -Force -ErrorAction Stop
         if ($commit) { Write-Utf8File (Join-Path $root '.commit') "$commit`n"; $State.Commit = $commit }
+        # What the panel's Update follows: a release tag means "the latest release".
+        Write-Utf8File (Join-Path $root '.ref') "$MediaStackRef`n"
     } finally {
         Remove-Item -LiteralPath $zip, $unzipped -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -865,7 +867,8 @@ function Invoke-InstallStep($State) {
 
 function Install-MediaStack {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $state = @{ Root = (Join-Path $env:USERPROFILE 'media-stack'); Step = 'start'; Result = 'failed'; Message = ''; Vpn = ''; Commit = ''; Settings = $null }
+    $installRoot = if ($env:MEDIA_STACK_ROOT) { $env:MEDIA_STACK_ROOT } else { Join-Path $env:USERPROFILE 'media-stack' }
+    $state = @{ Root = $installRoot; Step = 'start'; Result = 'failed'; Message = ''; Vpn = ''; Commit = ''; Settings = $null }
     $logDir = Join-Path $env:LOCALAPPDATA 'media-stack\logs'
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
     $log = Join-Path $logDir ('install-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))

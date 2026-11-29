@@ -36,5 +36,11 @@ git commit -qam "Release $tag"
 git tag -a "$tag" -m "media-stack $tag"
 git checkout -q -
 git push -q origin "$tag"
+# A GitHub release: the panel's Update follows the latest one. Release candidates are
+# pre-releases, so installs of a final release never update to one.
+case $tag in
+*-*) gh release create "$tag" --verify-tag --prerelease --title "$tag" --notes "Release candidate $tag" ;;
+*) gh release create "$tag" --verify-tag --title "$tag" --notes "media-stack $tag" ;;
+esac
 echo "Tagged $tag. Install line:"
 echo "  irm https://raw.githubusercontent.com/ruxxzebre/media-stack/$tag/install.ps1 | iex"
