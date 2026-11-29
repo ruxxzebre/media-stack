@@ -21,7 +21,7 @@ jobs:
         run: |
           # https/ is made here, not by Docker, so the runner owns it and the files Caddy reads.
           mkdir -p "$RUNNER_TEMP/data" https
-          printf "DATA_DIR='%s'\nJELLYFIN_PASSWORD='ci-\$password'\nTZ='Etc/UTC'\n" "$RUNNER_TEMP/data" > .env
+          printf "DATA_DIR='%s'\nJELLYFIN_PASSWORD='ci-\$password'\nJELLYFIN_VIEWER_PASSWORD='ci-viewer'\nTZ='Etc/UTC'\n" "$RUNNER_TEMP/data" > .env
       - name: Start and set up
         run: docker compose up -d
       - name: Quality profiles
@@ -118,7 +118,7 @@ jobs:
           root="$RUNNER_TEMP/media-stack-uninstall"
           rm -rf "$root"
           cp -a . "$root"
-          MEDIA_STACK_ROOT="$root" pwsh -NoProfile -File uninstall.ps1
+          MEDIA_STACK_ROOT="$root" pwsh -NoProfile -File tests/run-strict.ps1 uninstall.ps1
           test ! -e "$root"
           test -z "$(docker ps -aq --filter "$label")"
           test -z "$(docker volume ls -q --filter "$label")"
@@ -129,7 +129,7 @@ jobs:
           # With the folder already gone it still cleans up by label.
           docker network create --label com.docker.compose.project=media-stack leftover-network
           docker volume create --label com.docker.compose.project=media-stack leftover-volume
-          MEDIA_STACK_ROOT="$root" pwsh -NoProfile -File uninstall.ps1
+          MEDIA_STACK_ROOT="$root" pwsh -NoProfile -File tests/run-strict.ps1 uninstall.ps1
           test -z "$(docker volume ls -q --filter "$label")"
           test -z "$(docker network ls -q --filter "$label")"
           test -f "$data/media/tv/episode.mkv"

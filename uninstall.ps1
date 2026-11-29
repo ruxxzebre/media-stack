@@ -375,9 +375,9 @@ function Uninstall-MediaStack {
     Write-Host 'This removes the media stack:'
     Write-Host '  - its containers, networks, settings volumes and downloaded app images'
     if ($present) { Write-Host "  - the install folder $root (with the Jellyfin password and the VPN file)" }
+    else { Write-Host "  (no install folder at $root; only Docker is cleaned up)" }
     Write-Host '  - if HTTPS was turned on: its lines in the hosts file and the certificate it trusted'
     Write-Host '    (Windows asks to confirm each of those)'
-    else { Write-Host "  (no install folder at $root; only Docker is cleaned up)" }
     if ($dataDir) { Write-Host "Your library folder $dataDir is kept." -ForegroundColor Green }
     else { Write-Host 'Your library folder (the one you chose at install) is not touched.' -ForegroundColor Green }
     if ($env:MEDIA_STACK_YES -ne '1') {

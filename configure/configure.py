@@ -4,8 +4,6 @@
 into each app's config so nothing has to be copied from a web page. `connect` runs inside the VPN
 container's network once the apps are healthy and is safe to repeat: every integration is created
 or updated by name, and settings made in the web pages are left alone.
-
-Ported from the stacks lab (clusters/mainframe/apps/media/configure-*.py).
 """
 
 import configparser
@@ -91,23 +89,31 @@ def require_key(key):
 
 
 def servarr_config(path, port, update_mechanism='Docker'):
-    """Write the deployment settings of a Sonarr, Radarr or Prowlarr config.xml; return its key."""
-    config = ET.parse(path).getroot() if path.exists() else ET.Element('Config')
+    """Write the deployment settings of a Sonarr, Radarr or Prowlarr config.xml; return its key.
+
+    The settings the wiring depends on are written every time; the rest only into a new config, so a
+    login or other change the user made in the app survives updates."""
+    new = not path.exists()
+    config = ET.Element('Config') if new else ET.parse(path).getroot()
     key = require_key(config.findtext('ApiKey')) if config.findtext('ApiKey') else secrets.token_hex(16)
-    # External: no login page. The web pages are published on 127.0.0.1 only (docker-compose.yml).
-    for name, value in {
+    settings = {
         'ApiKey': key,
         'BindAddress': '*',
         'Port': str(port),
         'UrlBase': '',
-        'EnableSsl': 'False',
-        'LaunchBrowser': 'False',
-        'AuthenticationMethod': 'External',
-        'AuthenticationRequired': 'DisabledForLocalAddresses',
-        'UpdateAutomatically': 'False',
         'UpdateMechanism': update_mechanism,
-        'AnalyticsEnabled': 'False',
-    }.items():
+    }
+    if new:
+        # External: no login page. The pages are reachable from this computer only (Caddyfile).
+        settings.update({
+            'EnableSsl': 'False',
+            'LaunchBrowser': 'False',
+            'AuthenticationMethod': 'External',
+            'AuthenticationRequired': 'DisabledForLocalAddresses',
+            'UpdateAutomatically': 'False',
+            'AnalyticsEnabled': 'False',
+        })
+    for name, value in settings.items():
         element = config.find(name)
         if element is None:
             element = ET.SubElement(config, name)
@@ -116,13 +122,12 @@ def servarr_config(path, port, update_mechanism='Docker'):
     return key
 
 
+# Written every time: the VPN binding (a safety property) and what the wiring depends on.
 QBIT_SETTINGS = {
     'BitTorrent': {
         # Bind torrent traffic to the VPN interface: if the tunnel drops, torrents stop.
         'Session\\Interface': 'tun0',
         'Session\\InterfaceName': 'tun0',
-        'Session\\DefaultSavePath': '/data/torrents/',
-        'Session\\TempPathEnabled': 'false',
     },
     'Preferences': {
         'WebUI\\Port': '8080',
@@ -133,14 +138,26 @@ QBIT_SETTINGS = {
         'WebUI\\HostHeaderValidation': 'false',
     },
 }
+# Written into a new config only; afterwards they are the user's.
+QBIT_FIRST_SETTINGS = {
+    'BitTorrent': {
+        'Session\\DefaultSavePath': '/data/torrents/',
+        'Session\\TempPathEnabled': 'false',
+    },
+}
 
 
 def qbit_config(path):
     config = configparser.RawConfigParser(strict=False, interpolation=None, delimiters=('=',))
     config.optionxform = str  # qBittorrent keys are case-sensitive
-    if path.exists():
+    new = not path.exists()
+    if not new:
         config.read(path, encoding='utf-8')
-    for section, values in QBIT_SETTINGS.items():
+    merged = {section: dict(values) for section, values in QBIT_SETTINGS.items()}
+    if new:
+        for section, values in QBIT_FIRST_SETTINGS.items():
+            merged.setdefault(section, {}).update(values)
+    for section, values in merged.items():
         if not config.has_section(section):
             config.add_section(section)
         for key, value in values.items():
@@ -278,8 +295,8 @@ def wait_for(url, deadline, headers=None):
         time.sleep(2)
 
 
-# Seeding keeps finished torrents shared; other qBittorrent preferences stay the user's.
-SEEDING_PREFERENCES = {
+# qBittorrent defaults, applied once (the first setup); after that every preference is the user's.
+FIRST_PREFERENCES = {
     'queueing_enabled': True,
     'max_active_downloads': 3,
     'max_active_uploads': 25,
@@ -287,18 +304,30 @@ SEEDING_PREFERENCES = {
     'dont_count_slow_torrents': True,
     'announce_to_all_trackers': True,
     'reannounce_when_address_changed': True,
+    # Share back, then stop: at ratio 2 or after 7 days, so seeding never fills the disk.
+    'max_ratio_enabled': True,
+    'max_ratio': 2,
+    'max_seeding_time_enabled': True,
+    'max_seeding_time': 7 * 24 * 60,
+    'max_ratio_act': 0,
+    # Public sites carry malware dressed as films: never download programs or shortcuts.
+    'excluded_file_names_enabled': True,
+    'excluded_file_names': '\n'.join(
+        '*.' + ext for ext in ('exe', 'scr', 'com', 'pif', 'bat', 'cmd', 'msi', 'lnk', 'vbs', 'js', 'ps1', 'hta', 'jar')),
+    # Plain file I/O rather than memory-mapped: safer on a Windows folder shared into Docker.
+    'disk_io_type': 2,
 }
 
 
 def seed_preferences(http):
+    marker = KEYS / 'qbittorrent-defaults.done'
+    if marker.exists():
+        return
     base = QBIT + '/api/v2/app/'
-    with http.open(base + 'preferences', timeout=30) as response:
-        current = json.load(response)
-    changed = {k: v for k, v in SEEDING_PREFERENCES.items() if current.get(k) != v}
-    if changed:
-        body = urllib.parse.urlencode({'json': json.dumps(changed)}).encode()
-        with http.open(urllib.request.Request(base + 'setPreferences', data=body), timeout=30):
-            pass
+    body = urllib.parse.urlencode({'json': json.dumps(FIRST_PREFERENCES)}).encode()
+    with http.open(urllib.request.Request(base + 'setPreferences', data=body), timeout=30):
+        pass
+    write_private(marker, 'applied\n')
 
 
 # Public indexers kept present in Prowlarr, by definition name, with the tags they need. A missing
@@ -315,32 +344,48 @@ PUBLIC_INDEXERS = {
 
 
 def ensure_indexers(api, tags):
+    """Add each public indexer once. One the user deleted stays deleted (recorded in the keys
+    volume), and no site, definition change or timeout can stop the install."""
+    record_path = KEYS / 'indexers-added.json'
     present = {indexer['definitionName'] for indexer in api.request('indexer')}
-    missing = [name for name in PUBLIC_INDEXERS if name not in present]
+    record = read_json(record_path).get('added', []) if record_path.exists() else sorted(present & set(PUBLIC_INDEXERS))
+    missing = [name for name in PUBLIC_INDEXERS if name not in present and name not in record]
     if not missing:
+        write_private(record_path, json.dumps({'added': sorted(set(record))}) + '\n')
         return []
     profile = min(p['id'] for p in api.request('appprofile'))
     schema = {d['definitionName']: d for d in api.request('indexer/schema')}
     added = []
     for name in missing:
-        indexer = schema[name]
-        indexer.pop('id', None)
-        indexer.update(enable=True, appProfileId=profile, tags=[tags[t] for t in PUBLIC_INDEXERS[name]])
-        for field in indexer.get('fields', []):
-            # The page preselects the first site address; the API leaves it empty.
-            if field.get('name') == 'baseUrl' and not field.get('value') and field.get('selectOptions'):
-                field['value'] = field['selectOptions'][0]['value']
+        if name not in schema:
+            print('Prowlarr: no definition called %s any more; skipped' % name, flush=True)
+            continue
         try:
-            api.request('indexer?forceSave=true', indexer, 'POST')
+            add_indexer(api, schema[name], name, profile, tags)
             added.append(name)
-        except urllib.error.HTTPError as error:
-            # Prowlarr tests an enabled indexer even with forceSave. A site that refuses today is
-            # added switched off, so the user can turn it on in Prowlarr when it works again.
-            print('Prowlarr: %s refused (%s); added it switched off' % (name, validation_errors(error)), flush=True)
-            indexer['enable'] = False
-            api.request('indexer?forceSave=true', indexer, 'POST')
-            added.append(name + ' (off)')
+            record.append(name)
+        except Exception as error:  # noqa: BLE001 - one site must never fail the install
+            print('Prowlarr: could not add %s (%s); the next setup tries again' % (name, type(error).__name__), flush=True)
+    write_private(record_path, json.dumps({'added': sorted(set(record))}) + '\n')
     return added
+
+
+def add_indexer(api, indexer, name, profile, tags):
+    """Post one indexer; if its site refuses the test today, add it switched off."""
+    indexer.pop('id', None)
+    indexer.update(enable=True, appProfileId=profile, tags=[tags[t] for t in PUBLIC_INDEXERS[name]])
+    for field in indexer.get('fields', []):
+        # The page preselects the first site address; the API leaves it empty.
+        if field.get('name') == 'baseUrl' and not field.get('value') and field.get('selectOptions'):
+            field['value'] = field['selectOptions'][0]['value']
+    try:
+        api.request('indexer?forceSave=true', indexer, 'POST')
+    except urllib.error.HTTPError as error:
+        # Prowlarr tests an enabled indexer even with forceSave. A site that refuses today is
+        # added switched off, so the user can turn it on in Prowlarr when it works again.
+        print('Prowlarr: %s refused (%s); added it switched off' % (name, validation_errors(error)), flush=True)
+        indexer['enable'] = False
+        api.request('indexer?forceSave=true', indexer, 'POST')
 
 
 def validation_errors(error):
@@ -377,7 +422,11 @@ def configure_prowlarr(prowlarr):
         enable=True,
         priority=1,
     )
-    added = ensure_indexers(prowlarr, {'flaresolverr': tag['id']})
+    try:
+        added = ensure_indexers(prowlarr, {'flaresolverr': tag['id']})
+    except Exception as error:  # noqa: BLE001 - indexers are extras; the rest of setup must finish
+        print('Prowlarr: indexers skipped this time (%s); the next setup tries again' % type(error).__name__, flush=True)
+        return
     print('Prowlarr: added indexers ' + ', '.join(added) if added else 'Prowlarr: indexers present', flush=True)
 
 
@@ -477,6 +526,15 @@ def configure_jellyfin(user, password):
             keys = jf.request('/Auth/Keys')['Items']
         jf.token = next(k['AccessToken'] for k in keys if k.get('AppName') == 'media-stack')
         write_private(key_path, jf.token)
+
+    viewer_password = os.environ.get('JELLYFIN_VIEWER_PASSWORD', '')
+    if viewer_password:
+        # A non-admin account for the TV and phone, which reach Jellyfin over the local network.
+        step = 'jellyfin viewer'
+        viewer = os.environ.get('JELLYFIN_VIEWER_USER') or 'tv'
+        if not any(u.get('Name') == viewer for u in jf.request('/Users')):
+            jf.request('/Users/New', {'Name': viewer, 'Password': viewer_password})
+            print('Jellyfin: added viewer account ' + viewer, flush=True)
 
     step = 'jellyfin libraries'
     folders = jf.request('/Library/VirtualFolders')

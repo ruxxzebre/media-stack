@@ -218,6 +218,8 @@ services:
     environment:
       JELLYFIN_USER: ${JELLYFIN_USER:-admin}
       JELLYFIN_PASSWORD: ${JELLYFIN_PASSWORD:-}
+      JELLYFIN_VIEWER_USER: ${JELLYFIN_VIEWER_USER:-tv}
+      JELLYFIN_VIEWER_PASSWORD: ${JELLYFIN_VIEWER_PASSWORD:-}
     volumes:
       - ./configure:/configure:ro
       - keys:/keys

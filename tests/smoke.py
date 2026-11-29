@@ -42,6 +42,8 @@ jf = c.Jellyfin()
 jf.token = (c.KEYS / 'jellyfin.key').read_text().strip()
 locations = {loc.rstrip('/') for f in jf.request('/Library/VirtualFolders') for loc in f.get('Locations', [])}
 check({path for _, path in c.LIBRARIES.values()} <= locations, 'Jellyfin has the Movies and Shows libraries')
+users = {u['Name']: u for u in jf.request('/Users')}
+check('tv' in users and not users['tv']['Policy']['IsAdministrator'], 'Jellyfin has the non-admin viewer account tv')
 
 with c.urllib.request.urlopen(c.QBIT + '/api/v2/app/preferences') as response:
     prefs = c.json.load(response)
