@@ -1,3 +1,4 @@
 .env
 gluetun/wireguard/*.conf
 __pycache__/
+https/

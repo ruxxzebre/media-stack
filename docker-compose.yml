@@ -2,11 +2,14 @@
 # install.ps1 writes .env and gluetun/wireguard/wg0.conf, then runs `docker compose up -d`.
 #
 # Inside the VPN (network_mode: service:gluetun): qBittorrent, Prowlarr, FlareSolverr, Jackett.
-# Outside it, on fixed addresses: Sonarr, Radarr, Jellyfin. The VPN container's DNS goes through the
-# tunnel, so Prowlarr reaches Sonarr and Radarr by these IPs (configure/configure.py uses them too).
+# Outside it, on fixed addresses: Sonarr, Radarr, Jellyfin, Caddy. The VPN container's DNS goes
+# through the tunnel, so Prowlarr reaches Sonarr and Radarr by these IPs (configure/configure.py and
+# caddy/Caddyfile use them too).
 #
-# Web pages are published on 127.0.0.1 only and have no login. Jellyfin is published on the local
-# network so a TV or phone can play; it has its own login.
+# Caddy is the only container with published ports. The web pages have no login, so their ports are
+# bound to 127.0.0.1 only. Jellyfin's port is bound to the local network so a TV or phone can play;
+# it has its own login. install.ps1 records the host ports in .env (it moves one up when another
+# program already uses it).
 
 name: media-stack
 
@@ -43,10 +46,6 @@ services:
       HTTP_CONTROL_SERVER_LOG: "off"
     volumes:
       - ./gluetun/wireguard:/gluetun/wireguard:ro
-    ports:
-      - 127.0.0.1:8080:8080 # qBittorrent
-      - 127.0.0.1:9696:9696 # Prowlarr
-      # - 127.0.0.1:9117:9117 # Jackett
     networks:
       media:
         ipv4_address: 172.30.0.2
@@ -103,7 +102,8 @@ services:
       LOG_LEVEL: info
 
   # Jackett is off: Prowlarr covers the same indexers. To turn it on, uncomment this service, the
-  # jackett volume (here and under prepare and volumes) and the 9117 port line under gluetun.
+  # jackett volume (here and under prepare and volumes), the 9117 port line under caddy and the
+  # jackett lines in caddy/Caddyfile.
   # jackett:
   #   <<: [*linuxserver, *in-vpn]
   #   image: docker.io/linuxserver/jackett@sha256:db88a0d72753c75a21156ae422af16a75963788bcd1763ea12e75cf9413ba2f0
@@ -122,8 +122,6 @@ services:
     volumes:
       - sonarr:/config
       - *data
-    ports:
-      - 127.0.0.1:8989:8989
     networks:
       media:
         ipv4_address: 172.30.0.3
@@ -141,8 +139,6 @@ services:
     volumes:
       - radarr:/config
       - *data
-    ports:
-      - 127.0.0.1:7878:7878
     networks:
       media:
         ipv4_address: 172.30.0.4
@@ -152,7 +148,7 @@ services:
       retries: 30
 
   jellyfin:
-    image: docker.io/jellyfin/jellyfin:10.11.11@sha256:aefb67e6a7ff1debdd154a78a7bbb780fd0c873d8639210a7f6a2016ad2b35db
+    image: &jellyfin docker.io/jellyfin/jellyfin:10.11.11@sha256:aefb67e6a7ff1debdd154a78a7bbb780fd0c873d8639210a7f6a2016ad2b35db
     restart: unless-stopped
     environment:
       TZ: ${TZ:-Etc/UTC}
@@ -160,8 +156,6 @@ services:
       - jellyfin-config:/config
       - jellyfin-cache:/cache
       - *data
-    ports:
-      - ${JELLYFIN_BIND:-0.0.0.0}:8096:8096
     networks:
       media:
         ipv4_address: 172.30.0.5
@@ -169,6 +163,52 @@ services:
       test: [CMD, curl, -fsS, http://127.0.0.1:8096/health]
       interval: 10s
       retries: 30
+
+  # The front door: every page goes through it (caddy/Caddyfile). It starts without the apps and
+  # answers 502 for one until that app is up.
+  caddy:
+    image: docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    # Ports 80 and 443 inside the container; reading key.pem, which belongs to the folder's owner.
+    cap_add: [NET_BIND_SERVICE, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    environment:
+      HTTPS_PORT: ${HTTPS_PORT:-443}
+    tmpfs: [/config, /data]
+    volumes:
+      - ./caddy:/etc/caddy:ro
+      # The optional HTTPS certificates and sites (caddy/certs.sh); empty when HTTPS is off.
+      - ./https:/https:ro
+    ports:
+      - 127.0.0.1:${SONARR_PORT:-8989}:8989
+      - 127.0.0.1:${RADARR_PORT:-7878}:7878
+      - 127.0.0.1:${PROWLARR_PORT:-9696}:9696
+      - 127.0.0.1:${QBITTORRENT_PORT:-8080}:8080
+      # - 127.0.0.1:9117:9117 # Jackett
+      - ${JELLYFIN_BIND:-0.0.0.0}:${JELLYFIN_PORT:-8096}:8096
+      # http://<app>.localhost
+      - 127.0.0.1:${HTTP_PORT:-80}:80
+      # https://<app>.<your domain>. With HTTPS off, HTTPS_PORT is unset and Docker picks an unused
+      # port, which nothing listens on.
+      - 127.0.0.1:${HTTPS_PORT:-}:${HTTPS_PORT:-443}
+    networks:
+      media:
+        ipv4_address: 172.30.0.7
+
+  # Makes or checks the HTTPS certificates (caddy/certs.sh); never started by `up`. install.ps1 runs
+  # `docker compose run --rm certs ...`. The Jellyfin image is used because it has openssl.
+  certs:
+    image: *jellyfin
+    profiles: [tools]
+    entrypoint: [sh, /caddy/certs.sh]
+    network_mode: none
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ./caddy:/caddy:ro
+      - ./https:/out
 
   # Wires everything together through the apps' APIs, then exits. Safe to run again.
   configure:

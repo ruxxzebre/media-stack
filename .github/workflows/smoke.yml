@@ -19,7 +19,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Settings
         run: |
-          mkdir -p "$RUNNER_TEMP/data"
+          # https/ is made here, not by Docker, so the runner owns it and the files Caddy reads.
+          mkdir -p "$RUNNER_TEMP/data" https
           printf "DATA_DIR='%s'\nJELLYFIN_PASSWORD='ci-\$password'\nTZ='Etc/UTC'\n" "$RUNNER_TEMP/data" > .env
       - name: Start and set up
         run: docker compose up -d
@@ -27,6 +28,76 @@ jobs:
         run: docker compose exec -T recyclarr recyclarr sync
       - name: Check the wiring
         run: docker compose run --rm -v "$PWD/tests:/tests:ro" --entrypoint python3 configure /tests/smoke.py
+      - name: Caddy serves every address, the pages without a login on 127.0.0.1 only
+        run: |
+          status() { curl -sS -o /dev/null -w '%{http_code}' --retry 10 --retry-delay 2 --retry-all-errors "$@"; }
+          expect_ok() { case "$1" in 2??|3??) echo "ok    $2 ($1)" ;; *) echo "FAIL  $2 answered $1"; exit 1 ;; esac; }
+          for app_port in jellyfin:8096 sonarr:8989 radarr:7878 prowlarr:9696 qbittorrent:8080; do
+            app=${app_port%:*} port=${app_port#*:}
+            expect_ok "$(status "http://localhost:$port/")" "http://localhost:$port"
+            expect_ok "$(status --resolve "$app.localhost:80:127.0.0.1" "http://$app.localhost/")" "http://$app.localhost"
+          done
+          # Caddy is the only container with published ports.
+          published="$(docker ps --filter label=com.docker.compose.project=media-stack --format '{{.Names}} {{.Ports}}' | grep -- '->' || true)"
+          echo "$published"
+          if echo "$published" | grep -v '^media-stack-caddy-1 '; then echo 'only caddy may publish ports'; exit 1; fi
+          for port in 80 8989 7878 9696 8080; do
+            test "$(docker compose port caddy "$port")" = "127.0.0.1:$port"
+          done
+          docker compose port caddy 8096 | grep -qx '0\.0\.0\.0:8096'
+          # The port open to the local network reaches Jellyfin and nothing else, whatever the Host header.
+          test "$(curl -sS -H 'Host: sonarr.localhost' http://127.0.0.1:8096/health)" = Healthy
+          # The pages without a login refuse names other than this computer's (DNS rebinding).
+          test "$(status -H 'Host: rebind.example' http://127.0.0.1:8989/)" = 403
+      - name: HTTPS on a test domain
+        env:
+          DOMAIN: media-stack.test
+        run: |
+          # Made as install.ps1 makes it, plus two certificates for names outside the domain.
+          docker compose run --rm -e CERTS_TEST_OUTSIDE='DNS:sonarr.example.com IP:127.0.0.1' certs local "$DOMAIN"
+          ls -l https
+          # The authority's key was destroyed: the site's key is the only private key left.
+          test "$(grep -l 'PRIVATE KEY' https/*)" = https/key.pem
+          openssl x509 -in https/ca.pem -noout -subject -enddate -ext basicConstraints,nameConstraints,extendedKeyUsage
+          openssl verify -CAfile https/ca.pem -purpose sslserver -verify_hostname "sonarr.$DOMAIN" https/cert.pem
+          # The name constraint: what the same authority signed for other names is refused.
+          for outside in https/outside-*.pem; do
+            if result="$(openssl verify -CAfile https/ca.pem -purpose sslserver "$outside" 2>&1)"; then
+              echo "accepted outside the domain: $result"; exit 1
+            fi
+            echo "$result" | grep 'subtree violation'
+          done
+          cp https/ca.pem "$RUNNER_TEMP/ca.pem"
+          printf "HTTPS_DOMAIN='%s'\nHTTPS_CERTS='local'\nHTTPS_PORT='443'\n" "$DOMAIN" >> .env
+          docker compose up -d --no-deps caddy
+          docker compose restart caddy
+          test "$(docker compose port caddy 443)" = 127.0.0.1:443
+          check() {
+            for app in jellyfin sonarr radarr prowlarr qbittorrent; do
+              code="$(curl -sS -o /dev/null -w '%{http_code}' --retry 10 --retry-delay 2 --retry-all-errors \
+                --cacert "$RUNNER_TEMP/ca.pem" --resolve "$app.$DOMAIN:443:127.0.0.1" "https://$app.$DOMAIN/")"
+              case "$code" in 2??|3??) echo "ok    https://$app.$DOMAIN ($code)" ;; *) echo "FAIL  https://$app.$DOMAIN answered $code"; exit 1 ;; esac
+            done
+          }
+          check
+          test "$(curl -sS -o /dev/null -w '%{redirect_url}' --resolve "sonarr.$DOMAIN:80:127.0.0.1" "http://sonarr.$DOMAIN/")" = "https://sonarr.$DOMAIN/"
+          # Bring-your-own files: a key that is not the certificate's, or a certificate for another
+          # domain, is refused and changes nothing.
+          openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out https/new-key.pem
+          cp https/cert.pem https/new-cert.pem
+          if docker compose run --rm certs own "$DOMAIN"; then echo 'accepted a key that does not match'; exit 1; fi
+          cp https/cert.pem https/new-cert.pem
+          cp https/key.pem https/new-key.pem
+          if docker compose run --rm certs own other.test; then echo 'accepted a certificate for another domain'; exit 1; fi
+          test ! -e https/new-key.pem
+          openssl verify -CAfile "$RUNNER_TEMP/ca.pem" https/cert.pem
+          # A matching pair is taken and served, and the local authority's certificate goes.
+          cp https/cert.pem https/new-cert.pem
+          cp https/key.pem https/new-key.pem
+          docker compose run --rm certs own "$DOMAIN"
+          test ! -e https/ca.pem
+          docker compose restart caddy
+          check
       - name: Setup again changes nothing
         run: |
           docker compose run --rm configure | tee rerun.log
@@ -52,7 +123,7 @@ jobs:
           test -z "$(docker ps -aq --filter "$label")"
           test -z "$(docker volume ls -q --filter "$label")"
           test -z "$(docker network ls -q --filter "$label")"
-          left="$(docker image ls --format '{{.Repository}}' | grep -E 'linuxserver|jellyfin|flaresolverr|recyclarr' || true)"
+          left="$(docker image ls --format '{{.Repository}}' | grep -E 'linuxserver|jellyfin|flaresolverr|recyclarr|caddy' || true)"
           test -z "$left" || { echo "images left: $left"; exit 1; }
           test "$(cat "$data/media/tv/episode.mkv")" = keep
           # With the folder already gone it still cleans up by label.

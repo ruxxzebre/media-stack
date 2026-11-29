@@ -1,0 +1,91 @@
+# Caddy is the stack's only door to this computer: every page goes through it, and it is the only
+# container with published ports (docker-compose.yml decides which addresses they are bound to).
+#
+# Inside the container the ports are fixed; the host side can differ (SONARR_PORT and so on in .env).
+# Each app port below serves that one app only. Jellyfin's port is the one bound to the local network,
+# and nothing else is reachable through it: Caddy picks the site by listener first, so a request on
+# :8096 with "Host: sonarr.localhost" still reaches Jellyfin.
+
+{
+	admin off
+	persist_config off
+	# Never fetch certificates (ACME) or make Caddy's own CA: the optional HTTPS sites load the files
+	# in /https (caddy/certs.sh). Redirects from http:// to those sites stay on.
+	auto_https disable_certs
+	https_port {$HTTPS_PORT:443}
+	servers {
+		# Only TCP is published, so do not advertise HTTP/3 over UDP.
+		protocols h1 h2
+	}
+}
+
+(jellyfin) {
+	reverse_proxy 172.30.0.5:8096
+}
+(sonarr) {
+	reverse_proxy 172.30.0.3:8989
+}
+(radarr) {
+	reverse_proxy 172.30.0.4:7878
+}
+(prowlarr) {
+	reverse_proxy 172.30.0.2:9696
+}
+(qbittorrent) {
+	reverse_proxy 172.30.0.2:8080
+}
+# (jackett) {
+# 	reverse_proxy 172.30.0.2:9117
+# }
+
+# The pages without a login answer only to the names a browser on this computer sends, so a web
+# page that points its own domain at 127.0.0.1 (DNS rebinding) cannot read them.
+(this_computer_only) {
+	@elsewhere not host localhost 127.0.0.1 ::1
+	respond @elsewhere "Open this page as http://localhost:{http.request.port}" 403
+}
+
+# http://localhost:<port>, as before Caddy.
+http://:8096 {
+	import jellyfin
+}
+http://:8989 {
+	import this_computer_only
+	import sonarr
+}
+http://:7878 {
+	import this_computer_only
+	import radarr
+}
+http://:9696 {
+	import this_computer_only
+	import prowlarr
+}
+http://:8080 {
+	import this_computer_only
+	import qbittorrent
+}
+# http://:9117 {
+# 	import this_computer_only
+# 	import jackett
+# }
+
+# http://<app>.localhost. Browsers resolve every *.localhost name to this computer themselves.
+http://jellyfin.localhost {
+	import jellyfin
+}
+http://sonarr.localhost {
+	import sonarr
+}
+http://radarr.localhost {
+	import radarr
+}
+http://prowlarr.localhost {
+	import prowlarr
+}
+http://qbittorrent.localhost {
+	import qbittorrent
+}
+
+# https://<app>.<your domain>, when it is turned on: certs.sh writes /https/sites.caddy.
+import /https/*.caddy

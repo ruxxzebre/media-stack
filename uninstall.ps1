@@ -34,15 +34,20 @@ function Test-PathInside([string]$Path, [string]$Parent) {
     $child.StartsWith($base, [StringComparison]::OrdinalIgnoreCase)
 }
 
-function Get-DataDir([string]$EnvPath, [string]$Root) {
-    # The library folder from the install folder's .env, or $null when it cannot be read.
+function Get-EnvValue([string]$EnvPath, [string]$Name) {
+    # One setting from the install folder's .env, or $null when it is missing or empty.
     if (-not (Test-Path -LiteralPath $EnvPath -PathType Leaf)) { return $null }
     foreach ($line in Get-Content -LiteralPath $EnvPath) {
-        if ($line -match "^\s*DATA_DIR='?(.*?)'?\s*$" -and $Matches[1]) {
-            return [IO.Path]::GetFullPath([IO.Path]::Combine($Root, $Matches[1]))
-        }
+        if ($line -match "^\s*$Name='?(.*?)'?\s*$" -and $Matches[1]) { return $Matches[1] }
     }
     $null
+}
+
+function Get-DataDir([string]$EnvPath, [string]$Root) {
+    # The library folder from the install folder's .env, or $null when it cannot be read.
+    $value = Get-EnvValue $EnvPath 'DATA_DIR'
+    if (-not $value) { return $null }
+    [IO.Path]::GetFullPath([IO.Path]::Combine($Root, $value))
 }
 
 function Get-RootProblem([string]$Root) {
@@ -67,8 +72,8 @@ function Get-RemovalPlan([string]$Root, [string]$DataDir, [string[]]$Children) {
         return [pscustomobject]@{ WholeFolder = $true; Delete = @() }
     }
     if (Test-PathInside $Root $DataDir) {
-        $known = '.env', 'gluetun', 'configure', 'recyclarr', 'docker-compose.yml', 'install.ps1', 'uninstall.ps1',
-            'README.md', 'tests', '.github', '.git', '.gitignore'
+        $known = '.env', 'gluetun', 'configure', 'recyclarr', 'caddy', 'https', 'docker-compose.yml', 'install.ps1',
+            'uninstall.ps1', 'README.md', 'tests', '.github', '.git', '.gitignore', '.gitattributes'
         $delete = @($Children | Where-Object { $_ -in $known })
     } else {
         $delete = @($Children | Where-Object { -not (Test-PathInside $DataDir (Join-Path $Root $_)) })
@@ -107,9 +112,34 @@ function Remove-Tree([string]$Path, $Problems) {
     }
 }
 
-function Test-DockerRunning {
-    $version = docker info --format '{{.ServerVersion}}'
-    $LASTEXITCODE -eq 0 -and "$version".Trim()
+function Get-DockerOsType {
+    # 'linux' or 'windows' (the kind of containers Docker Desktop runs now), or '' when it is not running.
+    $os = docker info --format '{{.OSType}}'
+    if ($LASTEXITCODE -eq 0) { "$os".Trim() } else { '' }
+}
+
+function Initialize-DockerForRemoval {
+    <#
+    The stack is Linux containers. With Docker Desktop stopped, or switched to Windows containers,
+    `compose down` would find nothing and the folder would go while the containers and volumes
+    stay. So start it, or switch it back, and wait. Returns $true when it runs Linux containers.
+    #>
+    $os = Get-DockerOsType
+    if (-not $os) {
+        Write-Host 'Docker Desktop is not running. Starting it (this can take a few minutes)...'
+        docker desktop start --timeout 300 | Out-Host
+        $os = Get-DockerOsType
+    }
+    if ($os -eq 'windows') {
+        Write-Host 'Docker Desktop is set to Windows containers; the stack is Linux containers. Switching to Linux containers...'
+        docker desktop engine use linux | Out-Host
+        $deadline = (Get-Date).AddMinutes(3)
+        do {
+            Start-Sleep -Seconds 3
+            $os = Get-DockerOsType
+        } while ($os -ne 'linux' -and (Get-Date) -lt $deadline)
+    }
+    $os -eq 'linux'
 }
 
 function Remove-StackByLabel($Problems) {
@@ -161,6 +191,150 @@ function Remove-StackFromDocker([string]$Root, $Problems) {
     Remove-StackByLabel $Problems
 }
 
+# The HTTPS helpers below are copies of the ones in install.ps1 (this script has to run on its
+# own under irm | iex); tests/uninstall.Tests.ps1 checks that they stay the same.
+
+function Test-Windows { $env:OS -eq 'Windows_NT' }
+
+function Get-HostsPath {
+    if (-not (Test-Windows) -or -not $env:SystemRoot) { return $null }
+    Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+}
+
+function Set-HostsBlock {
+    <#
+    Returns the hosts file text with the media-stack block set to one 127.0.0.1 line per name, or
+    taken out when there are no names. The block stays where it was; everything around it is kept.
+    #>
+    param([string]$Text, [string[]]$Names)
+    $newline = if ($Text -match "`n" -and $Text -notmatch "`r`n") { "`n" } else { "`r`n" }
+    $kept = New-Object 'System.Collections.Generic.List[string]'
+    $held = New-Object 'System.Collections.Generic.List[string]'
+    $at = -1
+    $inBlock = $false
+    foreach ($line in ($Text -split "`r?`n")) {
+        if ($inBlock) {
+            if ($line -match '^\s*# END media-stack\s*$') { $inBlock = $false; $held.Clear() } else { $held.Add($line) }
+        } elseif ($line -match '^\s*# BEGIN media-stack(\s|:|$)') {
+            $inBlock = $true
+            if ($at -lt 0) { $at = $kept.Count }
+        } else {
+            $kept.Add($line)
+        }
+    }
+    # A BEGIN line without an END: only that line was ours, so keep what follows it.
+    if ($inBlock) { $kept.AddRange($held) }
+    if ($at -lt 0) {
+        if (-not $Names) { return $Text }
+        if ($kept.Count -eq 0 -or $kept[$kept.Count - 1] -ne '') { $kept.Add('') }
+        $at = $kept.Count - 1
+    }
+    $block = @()
+    if ($Names) {
+        $block = @('# BEGIN media-stack: install.ps1 adds these lines and uninstall.ps1 removes them') +
+            @($Names | ForEach-Object { "127.0.0.1 $_" }) + @('# END media-stack')
+    }
+    $kept.InsertRange($at, [string[]]$block)
+    $kept -join $newline
+}
+
+function Update-HostsFile {
+    <#
+    Puts the media-stack block into the hosts file, or takes it out when there are no names. Writing
+    the hosts file needs administrator rights, so only this step runs elevated, and Windows asks
+    first. Returns $true when the file ends up as wanted, $false when it was declined or failed.
+    #>
+    param([string[]]$Names)
+    $path = Get-HostsPath
+    if (-not $path) { return $false }
+    $current = if (Test-Path -LiteralPath $path) { [IO.File]::ReadAllText($path) } else { '' }
+    if ((Set-HostsBlock $current $Names) -ceq $current) { return $true }
+    # The names are checked hostnames, so they are safe inside single quotes.
+    $list = (@($Names) | ForEach-Object { "'$_'" }) -join ','
+    $command = @(
+        '$ErrorActionPreference = ''Stop'''
+        "function Set-HostsBlock {${function:Set-HostsBlock}}"
+        "`$path = '$($path -replace "'", "''")'"
+        '$text = if (Test-Path -LiteralPath $path) { [IO.File]::ReadAllText($path) } else { '''' }'
+        "[IO.File]::WriteAllText(`$path, (Set-HostsBlock `$text @($list)), (New-Object Text.UTF8Encoding `$false))"
+    ) -join "`n"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $shell = (Get-Process -Id $PID).Path
+    try {
+        Start-Process -FilePath $shell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded -ErrorAction Stop
+    } catch {
+        Write-Problem "The hosts file was not changed: $($_.Exception.Message)"
+        return $false
+    }
+    $after = if (Test-Path -LiteralPath $path) { [IO.File]::ReadAllText($path) } else { '' }
+    (Set-HostsBlock $after $Names) -ceq $after
+}
+
+function Get-PemCertificate {
+    # The first certificate in a PEM file, or $null.
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    $text = [IO.File]::ReadAllText($Path)
+    if ($text -notmatch '-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\s]+)-----END CERTIFICATE-----') { return $null }
+    $bytes = [Convert]::FromBase64String(($Matches[1] -replace '\s', ''))
+    New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (, $bytes)
+}
+
+function Open-UserRootStore {
+    param([string]$Mode)
+    $name = [Security.Cryptography.X509Certificates.StoreName]::Root
+    $location = [Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
+    $store = New-Object Security.Cryptography.X509Certificates.X509Store -ArgumentList $name, $location
+    $store.Open($Mode)
+    $store
+}
+
+function Test-TrustedCa {
+    # Whether the certificate with this thumbprint is in this user's trusted root store.
+    param([string]$Thumbprint)
+    if (-not (Test-Windows) -or $Thumbprint -notmatch '^[0-9A-Fa-f]{40}$') { return $false }
+    $store = Open-UserRootStore 'ReadOnly'
+    try { $store.Certificates.Find('FindByThumbprint', $Thumbprint, $false).Count -gt 0 } finally { $store.Close() }
+}
+
+function Remove-TrustedCa {
+    # Takes exactly this certificate out of this user's trusted root store; Windows asks first.
+    # Returns $true when it is gone.
+    param([string]$Thumbprint)
+    if (-not (Test-TrustedCa $Thumbprint)) { return $true }
+    Write-Host "Windows will ask whether to delete the certificate with thumbprint $Thumbprint from the root store. Click Yes." -ForegroundColor Yellow
+    $store = Open-UserRootStore 'ReadWrite'
+    try {
+        foreach ($cert in @($store.Certificates.Find('FindByThumbprint', $Thumbprint, $false))) { $store.Remove($cert) }
+    } catch {
+        Write-Problem "The certificate was not removed: $($_.Exception.Message)"
+    } finally {
+        $store.Close()
+    }
+    -not (Test-TrustedCa $Thumbprint)
+}
+
+function Remove-HttpsSetup([string]$Root, $Problems) {
+    # The optional HTTPS addresses: the hosts file lines (found by their markers) and the
+    # certificate the installer trusted, by the exact thumbprint it recorded in .env.
+    if (-not (Test-Windows)) { return }
+    $thumbprint = Get-EnvValue (Join-Path $Root '.env') 'HTTPS_CA_THUMBPRINT'
+    if (-not $thumbprint) {
+        $ca = Get-PemCertificate (Join-Path $Root 'https\ca.pem')
+        if ($ca) { $thumbprint = $ca.Thumbprint }
+    }
+    if ($thumbprint -and (Test-TrustedCa $thumbprint)) {
+        Write-Step 'Removing the certificate the installer trusted'
+        if (-not (Remove-TrustedCa $thumbprint)) { $Problems.Add("The certificate $thumbprint in Trusted Root Certification Authorities (certmgr.msc).") }
+    }
+    $hosts = Get-HostsPath
+    if ($hosts -and (Test-Path -LiteralPath $hosts) -and (Get-Content -LiteralPath $hosts) -match '^\s*# BEGIN media-stack') {
+        Write-Step 'Removing the media-stack lines from the hosts file'
+        Write-Host 'Windows will ask for administrator rights for this step.' -ForegroundColor Yellow
+        if (-not (Update-HostsFile @())) { $Problems.Add("The lines from '# BEGIN media-stack' to '# END media-stack' in $hosts.") }
+    }
+}
+
 function Remove-TempLeftover {
     # The installer unpacks into the temp folder and cleans up after itself, except when a
     # Mullvad zip was refused part-way, which leaves the unpacked files (with the key) behind.
@@ -201,6 +375,8 @@ function Uninstall-MediaStack {
     Write-Host 'This removes the media stack:'
     Write-Host '  - its containers, networks, settings volumes and downloaded app images'
     if ($present) { Write-Host "  - the install folder $root (with the Jellyfin password and the VPN file)" }
+    Write-Host '  - if HTTPS was turned on: its lines in the hosts file and the certificate it trusted'
+    Write-Host '    (Windows asks to confirm each of those)'
     else { Write-Host "  (no install folder at $root; only Docker is cleaned up)" }
     if ($dataDir) { Write-Host "Your library folder $dataDir is kept." -ForegroundColor Green }
     else { Write-Host 'Your library folder (the one you chose at install) is not touched.' -ForegroundColor Green }
@@ -213,14 +389,16 @@ function Uninstall-MediaStack {
 
     if (Get-Command docker -ErrorAction SilentlyContinue) {
         Write-Step 'Removing the containers, volumes, network and images'
-        if (-not (Test-DockerRunning)) {
-            Write-Problem 'Docker is not running. Start Docker Desktop, wait until it says it is running, then run this again. Nothing was removed.'
+        if (-not (Initialize-DockerForRemoval)) {
+            Write-Problem 'Docker Desktop is not running Linux containers. Start it (switch to Linux containers if it is on Windows containers), wait until it says it is running, then run this again. Nothing was removed.'
             return
         }
         Remove-StackFromDocker $root $problems
     } else {
         Write-Host 'Docker is not installed, so there are no containers to remove.'
     }
+
+    Remove-HttpsSetup $root $problems
 
     if ($present) {
         Write-Step "Removing $root"

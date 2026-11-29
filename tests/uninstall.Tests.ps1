@@ -132,3 +132,38 @@ Describe 'Remove-Tree' {
         $problems.Count | Should -Be 0
     }
 }
+
+Describe 'Get-EnvValue' {
+    It 'reads one setting and nothing for a missing or empty one' {
+        $path = Join-Path $TestDrive '.env'
+        Set-Content -LiteralPath $path -Value "HTTPS_DOMAIN='media.app'", "HTTPS_CA_THUMBPRINT='0123456789ABCDEF0123456789ABCDEF01234567'", "HTTPS_PORT=''"
+        Get-EnvValue $path 'HTTPS_CA_THUMBPRINT' | Should -Be '0123456789ABCDEF0123456789ABCDEF01234567'
+        Get-EnvValue $path 'HTTPS_PORT' | Should -BeNullOrEmpty
+        Get-EnvValue $path 'DATA_DIR' | Should -BeNullOrEmpty
+        Get-EnvValue (Join-Path $TestDrive 'missing.env') 'DATA_DIR' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'HTTPS helpers shared with install.ps1' {
+    It '<Name> is the same in both scripts' -ForEach @(
+        @{ Name = 'Test-Windows' }, @{ Name = 'Get-HostsPath' }, @{ Name = 'Set-HostsBlock' }, @{ Name = 'Update-HostsFile' },
+        @{ Name = 'Get-PemCertificate' }, @{ Name = 'Open-UserRootStore' }, @{ Name = 'Test-TrustedCa' }, @{ Name = 'Remove-TrustedCa' }
+    ) {
+        $here = (Get-Command $Name).Definition
+        $there = & {
+            . (Join-Path $PSScriptRoot '..\install.ps1')
+            (Get-Command $Name).Definition
+        }
+        $here | Should -BeExactly $there
+    }
+
+    It 'removes the block the installer writes' {
+        $text = "127.0.0.1 localhost`r`n"
+        $withBlock = & {
+            . (Join-Path $PSScriptRoot '..\install.ps1')
+            Set-HostsBlock $text (Get-StackHostName 'media.app')
+        }
+        $withBlock | Should -Match 'qbittorrent\.media\.app'
+        Set-HostsBlock $withBlock @() | Should -BeExactly $text
+    }
+}
