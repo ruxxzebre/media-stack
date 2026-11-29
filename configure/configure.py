@@ -522,7 +522,24 @@ def connect():
             syncLevel='fullSync',
         )
         print(name.title() + ': root folder, qBittorrent, Jellyfin and Prowlarr sync configured', flush=True)
+
+    step = 'indexer sync'
+    sync_indexers(prowlarr)
     print('Setup complete', flush=True)
+
+
+def sync_indexers(prowlarr):
+    """Push Prowlarr's indexers to Sonarr and Radarr now (its "Sync App Indexers" button)."""
+    command = prowlarr.request('command', {'name': 'ApplicationIndexerSync', 'forceSync': True}, 'POST')
+    deadline = time.monotonic() + 180
+    while command.get('status') not in ('completed', 'failed', 'aborted', 'cancelled', 'orphaned'):
+        if time.monotonic() >= deadline:
+            print('Prowlarr: indexer sync still running; it finishes in the background', flush=True)
+            return
+        time.sleep(2)
+        command = prowlarr.request('command/%d' % command['id'])
+    detail = command.get('message') or command.get('exception') or ''
+    print('Prowlarr: indexer sync %s %s' % (command['status'], str(detail)[:200]), flush=True)
 
 
 if __name__ == '__main__':

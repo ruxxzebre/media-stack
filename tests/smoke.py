@@ -33,6 +33,9 @@ for name, (base, root, _, _) in c.APPS.items():
     check('qBittorrent' in names(api, 'downloadclient'), name + ' has qBittorrent')
     check('Jellyfin' in names(api, 'notification'), name + ' notifies Jellyfin')
     check(profiles[name] in names(api, 'qualityprofile'), name + ' has the recyclarr profile ' + profiles[name])
+    deadline = c.time.monotonic() + 90  # Prowlarr pushes indexers in the background
+    while not api.request('indexer') and c.time.monotonic() < deadline:
+        c.time.sleep(3)
     check(len(api.request('indexer')) > 0, name + ' received indexers from Prowlarr')
 
 jf = c.Jellyfin()
