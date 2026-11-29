@@ -1,6 +1,6 @@
 # Media stack uninstaller for Windows. Open PowerShell and run:
 #
-#   irm https://raw.githubusercontent.com/ruxxzebre/media-stack/main/uninstall.ps1 | iex
+#   irm https://raw.githubusercontent.com/ruxxzebre/media-stack/v1.0.0-rc1/uninstall.ps1 | iex
 #
 # Removes the apps, their settings, the install folder and the VPN file. Your library folder (the
 # DATA_DIR in .env: downloads, TV and movies) is never touched.

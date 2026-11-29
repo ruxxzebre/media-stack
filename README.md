@@ -23,7 +23,7 @@ Keep the file private: anyone who has it can use the VPN account.
 Open **PowerShell** (Start menu → type `PowerShell`) and run:
 
 ```powershell
-irm https://raw.githubusercontent.com/ruxxzebre/media-stack/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/ruxxzebre/media-stack/v1.0.0-rc1/install.ps1 | iex
 ```
 
 The installer asks for three things:
@@ -119,7 +119,7 @@ site behind a Cloudflare check, give the indexer the `flaresolverr` tag.
 Open **PowerShell** and run:
 
 ```powershell
-irm https://raw.githubusercontent.com/ruxxzebre/media-stack/main/uninstall.ps1 | iex
+irm https://raw.githubusercontent.com/ruxxzebre/media-stack/v1.0.0-rc1/uninstall.ps1 | iex
 ```
 
 (Or run `uninstall.ps1` from `%USERPROFILE%\media-stack`.) It asks once, then removes:

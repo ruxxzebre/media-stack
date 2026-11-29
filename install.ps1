@@ -1,6 +1,6 @@
 # Media stack installer for Windows. Open PowerShell and run:
 #
-#   irm https://raw.githubusercontent.com/ruxxzebre/media-stack/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/ruxxzebre/media-stack/v1.0.0-rc1/install.ps1 | iex
 #
 # Running the same line again updates the stack and keeps your settings, VPN file and library.
 #
@@ -17,7 +17,7 @@
 # release.sh sets $MediaStackRef to the release tag, so a tagged installer installs that release.
 
 $MediaStackRepo = 'ruxxzebre/media-stack'
-$MediaStackRef = 'main'
+$MediaStackRef = 'v1.0.0-rc1'
 $MediaStackUnattended = $env:MEDIA_STACK_YES -eq '1'
 
 function Write-Step([string]$Text) { Write-Host "`n==> $Text" -ForegroundColor Cyan }
