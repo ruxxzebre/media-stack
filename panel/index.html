@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Media Stack</title>
+<link rel="icon" href="/gull.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/panel.css">
+<script src="/panel.js" defer></script>
+</head>
+<body>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-logo" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="3"/><path d="M10 8.2v5.6l4.8-2.8z" class="fill"/><path d="M8 20.5h8"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-6.5 8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5zM4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 0 0 5 5L21 13l-8 8-3-3 8-8M14.5 6.5L17 4a4 4 0 0 0-5.4 5.4L3 18l3 3 8.6-8.6"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M10 8.3v7.4l6-3.7z" class="fill"/></symbol>
+  <symbol id="i-tv" viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="19" height="13" rx="2.5"/><path d="M8 2.5l4 4 4-4"/></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><path d="M8 3.5v17M16 3.5v17M3.5 8.5H8M3.5 15.5H8M16 8.5h4.5M16 15.5h4.5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3.5v12M6.5 10l5.5 5.5 5.5-5.5M4.5 20.5h15"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5l5 5"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2.5l7.5 3v6c0 4.6-3.2 8.3-7.5 10-4.3-1.7-7.5-5.4-7.5-10v-6z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M7.5 12.5l3 3 6-6.5" class="draw"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l9.5 17h-19z"/><path d="M12 10v4.5M12 17.5v.01"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2.5h7.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/></symbol>
+</svg>
+
+
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="brand" href="#home"><svg class="icon"><use href="#i-logo"/></svg><span>Media Stack</span></a>
+  <nav aria-label="Main">
+    <ul>
+      <li><a href="#home" data-nav="home"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>Home</a></li>
+      <li><a href="#guides" data-nav="guides"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>Guides</a></li>
+      <li><a href="#fix" data-nav="fix"><svg class="icon" aria-hidden="true"><use href="#i-wrench"/></svg>Fix problems<span id="nav-badge" class="badge" hidden></span></a></li>
+      <li><a href="#settings" data-nav="settings"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg>Settings</a></li>
+      <li><a href="#remove" data-nav="remove"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Remove</a></li>
+    </ul>
+  </nav>
+</header>
+
+<main id="main" tabindex="-1">
+  <p id="no-token" class="notice tone-bad" hidden>
+    This page only works when it's opened from the <b>Media Stack</b> icon on your desktop or in
+    the Start menu. Close this tab and open it from there.
+  </p>
+
+  <section id="activity" class="card activity" hidden aria-labelledby="activity-title">
+    <div class="activity-head">
+      <h2 id="activity-title">Working</h2>
+      <button type="button" id="activity-close" class="ghost small" hidden>Close</button>
+    </div>
+    <div class="activity-gull" data-gull="busy" id="activity-gull"></div>
+    <div id="activity-state" aria-live="polite">
+      <div class="progress" aria-hidden="true"><span></span></div>
+      <span class="blob-loader" aria-hidden="true"></span>
+      <p id="activity-text" class="muted">On it. Keep this page open.</p>
+    </div>
+    <div id="activity-result" class="result" role="status" hidden></div>
+    <details id="activity-details">
+      <summary>Details</summary>
+      <pre id="activity-log" tabindex="0" aria-label="What the computer did"></pre>
+    </details>
+  </section>
+
+  <!-- HOME -->
+  <section data-page="home" data-title="Home" aria-labelledby="h-home">
+    <div class="hero">
+      <div class="hero-gull" data-gull="happy" id="hero-gull"></div>
+      <h1 id="h-home" tabindex="-1">What do you feel like doing?</h1>
+      <div class="status-row">
+        <p id="summary" class="summary tone-info" role="status" aria-live="polite">Checking everything...</p>
+        <a id="summary-fix" class="button" href="#fix" hidden>Fix it</a>
+      </div>
+      <p class="chip tone-info" id="vpn-chip"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span>VPN:</span> <span id="home-vpn" aria-live="polite">checking...</span></p>
+    </div>
+
+    <ul class="tiles" aria-label="Apps">
+      <li><a class="tile tile-watch" href="http://localhost:8096" data-app="jellyfin" target="_blank" rel="noopener noreferrer">
+        <span class="tile-icon"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></span>
+        <span class="tile-name">Watch <span class="tile-app">Jellyfin</span></span>
+        <span class="tile-what">Play your shows and movies, here or on your TV.</span>
+        <span class="tile-state" data-service="jellyfin"><span class="dot" aria-hidden="true"></span><span class="word">Checking</span></span>
+      </a></li>
+      <li><a class="tile tile-tv" href="http://localhost:8989" data-app="sonarr" target="_blank" rel="noopener noreferrer">
+        <span class="tile-icon"><svg class="icon" aria-hidden="true"><use href="#i-tv"/></svg></span>
+        <span class="tile-name">Find TV shows <span class="tile-app">Sonarr</span></span>
+        <span class="tile-what">Pick a show and new episodes download on their own.</span>
+        <span class="tile-state" data-service="sonarr"><span class="dot" aria-hidden="true"></span><span class="word">Checking</span></span>
+      </a></li>
+      <li><a class="tile tile-film" href="http://localhost:7878" data-app="radarr" target="_blank" rel="noopener noreferrer">
+        <span class="tile-icon"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg></span>
+        <span class="tile-name">Find movies <span class="tile-app">Radarr</span></span>
+        <span class="tile-what">Pick a movie and it lands in your library.</span>
+        <span class="tile-state" data-service="radarr"><span class="dot" aria-hidden="true"></span><span class="word">Checking</span></span>
+      </a></li>
+      <li><a class="tile tile-down" href="http://localhost:8080" data-app="qbittorrent" target="_blank" rel="noopener noreferrer">
+        <span class="tile-icon"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></span>
+        <span class="tile-name">Downloads <span class="tile-app">qBittorrent</span></span>
+        <span class="tile-what">See what's downloading right now.</span>
+        <span class="tile-state" data-service="qbittorrent"><span class="dot" aria-hidden="true"></span><span class="word">Checking</span></span>
+      </a></li>
+    </ul>
+
+    <div id="downloads-strip" class="strip" hidden>
+      <div class="strip-gull" data-gull="sleepy" id="downloads-gull"></div>
+      <p id="downloads-text"></p>
+      <a id="downloads-cta" class="button small" href="http://localhost:8989/add/new" data-app="sonarr" data-path="/add/new" target="_blank" rel="noopener noreferrer">Add a show</a>
+    </div>
+
+    <details class="advanced">
+      <summary>Advanced</summary>
+      <ul class="tiles" aria-label="Advanced apps">
+        <li><a class="tile tile-search" href="http://localhost:9696" data-app="prowlarr" target="_blank" rel="noopener noreferrer">
+          <span class="tile-icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></span>
+          <span class="tile-name">Search sites <span class="tile-app">Prowlarr</span></span>
+          <span class="tile-what">The sites the other apps search. You'll rarely need it.</span>
+          <span class="tile-state" data-service="prowlarr"><span class="dot" aria-hidden="true"></span><span class="word">Checking</span></span>
+        </a></li>
+      </ul>
+    </details>
+    <p class="hint">New here? <button type="button" class="link" data-tour>Take the 30-second tour</button> or browse the <a href="#guides">guides</a>.</p>
+  </section>
+
+  <!-- GUIDES -->
+  <section data-page="guides" data-title="Guides" aria-labelledby="h-guides" hidden>
+    <h1 id="h-guides" tabindex="-1">Guides</h1>
+    <p class="lead">Quick how-tos. Pick one, follow the steps, done.</p>
+    <p><button type="button" class="ghost" data-tour><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Replay the tour</button></p>
+
+    <div class="guides">
+      <details class="guide"><summary><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Watch something</summary>
+        <ol>
+          <li>Open <b>Watch</b> on Home.</li>
+          <li>Sign in as <b class="jf-user">admin</b>. The password is in <a href="#settings">Settings</a>.</li>
+          <li>Pick something and hit <b>Play</b>.</li>
+        </ol>
+        <p class="see">You'll see rows of posters. Empty? Nothing has finished downloading yet.</p>
+        <h3>On your TV or phone</h3>
+        <ol>
+          <li>Join the same Wi-Fi as this computer.</li>
+          <li>Install the <b>Jellyfin</b> app, or open a browser on it.</li>
+          <li>Go to <code class="lan-address">(shown once this computer is on a network)</code> and sign in the same way.</li>
+        </ol>
+        <a class="show-me" href="http://localhost:8096" data-app="jellyfin" target="_blank" rel="noopener noreferrer">Show me <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </details>
+
+      <details class="guide"><summary><svg class="icon" aria-hidden="true"><use href="#i-tv"/></svg>Add a TV show</summary>
+        <ol>
+          <li>Open <b>Find TV shows</b> and hit <b>Add New</b>.</li>
+          <li>Type the show's name and pick it.</li>
+          <li>Set <b>Quality Profile</b> to <b>WEB-1080p</b>.</li>
+          <li>Tick <b>Start search for missing episodes</b>, then <b>Add</b>.</li>
+        </ol>
+        <p class="see">The show joins your list. Episodes usually show up in Downloads within minutes.</p>
+        <a class="show-me" href="http://localhost:8989/add/new" data-app="sonarr" data-path="/add/new" target="_blank" rel="noopener noreferrer">Show me <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </details>
+
+      <details class="guide"><summary><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg>Add a movie</summary>
+        <ol>
+          <li>Open <b>Find movies</b> and hit <b>Add New</b>.</li>
+          <li>Type the movie's name and pick it.</li>
+          <li>Set <b>Quality Profile</b> to <b>HD Bluray + WEB</b>.</li>
+          <li>Tick <b>Start search for missing movie</b>, then <b>Add Movie</b>.</li>
+        </ol>
+        <p class="see">The poster joins your list. Once it's downloaded it appears in Watch on its own.</p>
+        <a class="show-me" href="http://localhost:7878/add/new" data-app="radarr" data-path="/add/new" target="_blank" rel="noopener noreferrer">Show me <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </details>
+
+      <details class="guide"><summary><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>Check a download</summary>
+        <ol>
+          <li>Open <b>Downloads</b>. Each row is one download with a progress bar.</li>
+          <li>When the bar is full, give it a few minutes. It then shows up in Watch.</li>
+        </ol>
+        <p class="see">Not in the list? It hasn't been found yet. See the next guide.</p>
+        <a class="show-me" href="http://localhost:8080" data-app="qbittorrent" target="_blank" rel="noopener noreferrer">Show me <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </details>
+
+      <details class="guide"><summary><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>My download isn't starting</summary>
+        <ol>
+          <li>Check <a href="#fix">Fix problems</a> and sort out anything it flags.</li>
+          <li>The VPN must say <b>Protected</b>. Downloads only run through it, on purpose.</li>
+          <li>If some <b>search sites</b> refused, hit <b>Retry sites</b>.</li>
+          <li>Rare stuff can take days, or never turn up. In Sonarr or Radarr, open it and hit <b>Search</b> to try again.</li>
+          <li>Still stuck? Grab the <b>support file</b> on Fix problems and send it to whoever helps you.</li>
+        </ol>
+        <a class="show-me" href="http://localhost:8989/activity/queue" data-app="sonarr" data-path="/activity/queue" target="_blank" rel="noopener noreferrer">Show me the TV queue <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </details>
+
+      <details class="guide"><summary><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Change the VPN country</summary>
+        <ol>
+          <li>At mullvad.net, open <b>WireGuard configuration</b>, pick a country and download the file.</li>
+          <li>In <a href="#settings">Settings</a>, under <b>VPN</b>, choose that file. For a .zip you can type a code like <b>se</b>.</li>
+          <li>Hit <b>Use this VPN file</b> and wait for the tick.</li>
+        </ol>
+        <p class="see">Home shows the new country. "Too many devices"? Remove an old one on the Mullvad page first.</p>
+        <a class="show-me" href="https://mullvad.net/account" target="_blank" rel="noopener noreferrer">Show me Mullvad <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </details>
+
+      <details class="guide"><summary><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Where are my files?</summary>
+        <p>All in your library folder: <code class="library-path">(not set yet)</code></p>
+        <ul>
+          <li><b>media\tv</b> and <b>media\movies</b>: finished shows and movies.</li>
+          <li><b>torrents</b>: downloads still in progress.</li>
+        </ul>
+        <p class="see">Don't move or rename things in there; the apps keep track of them.</p>
+        <button type="button" class="ghost" data-open-folder="library"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Open the folder</button>
+      </details>
+
+      <details class="guide"><summary><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Updating</summary>
+        <ol>
+          <li>In <a href="#settings">Settings</a>, hit <b>Update</b>.</li>
+          <li>Give it a few minutes. The page reloads itself.</li>
+        </ol>
+        <p class="see">Your settings, VPN file and library are kept.</p>
+      </details>
+
+      <details class="guide"><summary><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Removing everything</summary>
+        <ol>
+          <li>Open <a href="#remove">Remove</a>. It lists what goes and what stays.</li>
+          <li>Type <b>REMOVE</b> and hit <b>Uninstall</b>.</li>
+          <li>A last page lists two quick steps on the Mullvad website.</li>
+        </ol>
+        <p class="see">Your library folder always stays.</p>
+      </details>
+    </div>
+
+    <h2>Words you might see</h2>
+    <dl class="glossary">
+      <div><dt>Indexer (search site)</dt><dd>A site that lists what you can download. Prowlarr keeps the list for the other apps.</dd></div>
+      <div><dt>Torrent</dt><dd>Downloading a file in small pieces from lots of people at once, and sharing pieces back while you do.</dd></div>
+      <div><dt>VPN</dt><dd>A private tunnel for your traffic. Mullvad hides your downloads from your internet provider; if the tunnel drops, downloads pause.</dd></div>
+      <div><dt>Quality profile</dt><dd>Rules for which version to grab, like 1080p from a streaming source.</dd></div>
+    </dl>
+  </section>
+
+  <!-- FIX PROBLEMS -->
+  <section data-page="fix" data-title="Fix problems" aria-labelledby="h-fix" hidden>
+    <h1 id="h-fix" tabindex="-1">Fix problems</h1>
+    <p class="lead">Anything flagged shows up here with a button to fix it. Every button on this page is safe; none of them delete your shows, movies or settings.</p>
+    <div class="fix-head">
+      <div class="fix-gull" data-gull="happy" id="fix-gull"></div>
+      <div id="alerts" aria-live="polite"></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>VPN</h2>
+        <p id="vpn-text" class="tone-info" aria-live="polite">Not checked yet.</p>
+        <p id="vpn-next" class="next" hidden></p>
+        <button type="button" class="act ghost" id="vpn-check">Check again</button>
+      </div>
+      <div class="card">
+        <h2><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>Search sites</h2>
+        <p id="sites-text" class="tone-info" aria-live="polite">Not checked yet.</p>
+        <p id="sites-next" class="next" hidden></p>
+        <button type="button" class="act ghost" id="sites-retry">Retry sites</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Repair</h2>
+      <p class="muted">Still not right? Try these, top to bottom.</p>
+      <div class="buttons">
+        <button type="button" class="act" data-action="setup">Re-run setup</button>
+        <button type="button" class="act ghost" data-action="restart" data-confirm="Restart all the apps? Downloads pause for a minute.">Restart everything</button>
+        <button type="button" class="act ghost" data-action="start-docker">Start Docker Desktop</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>App status</h2>
+      <ul id="services" class="services"><li class="muted">Checking...</li></ul>
+      <p id="checked" class="muted small-text"></p>
+    </div>
+
+    <div class="card">
+      <h2>Get help</h2>
+      <p>The support file shows what the apps are up to, for whoever helps you. Passwords, keys and the VPN file are left out.</p>
+      <button type="button" class="ghost" id="bundle"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>Download support file</button>
+      <p id="bundle-text" aria-live="polite"></p>
+      <details>
+        <summary>Details: read an app's log</summary>
+        <div class="row">
+          <label>App <select id="log-service"></select></label>
+          <label>Lines <select id="log-lines"><option>50</option><option selected>200</option><option>1000</option></select></label>
+          <button type="button" class="ghost" id="log-show">Show</button>
+        </div>
+        <pre id="log-output" tabindex="0" aria-label="Log lines" hidden></pre>
+      </details>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section data-page="settings" data-title="Settings" aria-labelledby="h-settings" hidden>
+    <h1 id="h-settings" tabindex="-1">Settings</h1>
+    <p class="lead">Your login, your folders, the VPN and updates.</p>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>Jellyfin login</h2>
+        <p>User <b class="jf-user">admin</b></p>
+        <p class="secret-row">Password <code id="jf-password" hidden></code> <button type="button" class="ghost small" id="reveal">Show</button></p>
+        <details><summary>Details</summary><p class="small-text">Saved in <code id="jf-file"></code>.</p></details>
+      </div>
+      <div class="card">
+        <h2>Watch on your TV</h2>
+        <div id="lan" hidden>
+          <p>On the same Wi-Fi, open:</p>
+          <ul id="lan-list" class="plain"></ul>
+        </div>
+        <p id="no-lan">This computer isn't on a home network right now, or Jellyfin is set to this computer only.</p>
+        <details><summary>Doesn't load?</summary><p class="small-text">Windows Firewall may be blocking it, for example if you closed its question about Docker. In Windows Security, open Firewall, then "Allow an app", and allow Docker Desktop on private networks.</p></details>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Library folder</h2>
+      <p>Shows, movies and downloads live in <code class="library-path">(not set yet)</code></p>
+      <div class="buttons">
+        <button type="button" class="ghost" data-open-folder="library"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Open folder</button>
+        <button type="button" class="ghost" data-open-folder="downloads"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>Open downloads</button>
+      </div>
+      <p id="folder-text" aria-live="polite"></p>
+    </div>
+
+    <div class="card">
+      <h2>VPN</h2>
+      <p>Switch country or use a new Mullvad file (mullvad.net, under WireGuard configuration).</p>
+      <form id="vpn-form">
+        <label for="vpn-file">Mullvad file (.conf or .zip)</label>
+        <input type="file" id="vpn-file" accept=".conf,.zip" required>
+        <label for="vpn-filter">Country or city code <span class="muted">(optional, for a .zip)</span></label>
+        <input type="text" id="vpn-filter" maxlength="20" pattern="[A-Za-z0-9\-]*" placeholder="e.g. se, nl-ams, ch" autocomplete="off">
+        <div class="buttons"><button type="submit" class="act">Use this VPN file</button></div>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>Updates</h2>
+      <p id="version-text" aria-live="polite">Checking for a new version...</p>
+      <button type="button" class="act" data-action="update" data-confirm="Download and install the latest version? Your settings, VPN file and library are kept.">Update</button>
+      <details><summary>Details</summary><p class="small-text">Installed in <code id="install-path"></code></p></details>
+    </div>
+  </section>
+
+  <!-- REMOVE -->
+  <section data-page="remove" data-title="Remove" aria-labelledby="h-remove" hidden>
+    <h1 id="h-remove" tabindex="-1">Remove</h1>
+    <p class="lead">Takes the media stack off this computer. Your library stays.</p>
+    <div class="grid-2">
+      <div class="card">
+        <h2>Goes</h2>
+        <ul>
+          <li>The apps and their settings</li>
+          <li>The install folder <code id="un-root"></code>, including the Jellyfin password and the VPN file</li>
+          <li>This page, its icons and its logs</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h2>Stays</h2>
+        <ul>
+          <li>Your library <code class="library-path"></code></li>
+          <li>Docker Desktop</li>
+          <li>The Mullvad file you downloaded</li>
+        </ul>
+      </div>
+    </div>
+    <div class="card danger">
+      <label for="uninstall-word">Type <b>REMOVE</b> to unlock the button</label>
+      <input type="text" id="uninstall-word" autocomplete="off" spellcheck="false">
+      <div class="buttons">
+        <button type="button" class="act bad" id="uninstall-go" disabled><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Uninstall</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <span class="foot-gull" data-gull="happy"></span>
+  <span>made by Chaiky 🐦</span>
+</footer>
+
+<dialog id="tour" aria-labelledby="tour-title" aria-describedby="tour-text">
+  <div class="tour-art" data-gull="happy" id="tour-gull"></div>
+  <p id="tour-step" class="visually-hidden" aria-live="polite"></p>
+  <div class="tour-body" id="tour-body">
+    <h2 id="tour-title"></h2>
+    <p id="tour-text"></p>
+  </div>
+  <div class="tour-dots" id="tour-dots" aria-hidden="true"></div>
+  <div class="tour-nav">
+    <button type="button" id="tour-skip" class="link">Skip</button>
+    <span class="spacer"></span>
+    <button type="button" id="tour-back" class="ghost">Back</button>
+    <button type="button" id="tour-next">Next</button>
+  </div>
+</dialog>
+</body>
+</html>

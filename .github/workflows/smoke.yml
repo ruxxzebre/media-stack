@@ -22,6 +22,8 @@ jobs:
           # https/ is made here, not by Docker, so the runner owns it and the files Caddy reads.
           mkdir -p "$RUNNER_TEMP/data" https
           printf "DATA_DIR='%s'\nJELLYFIN_PASSWORD='ci-\$password'\nJELLYFIN_VIEWER_PASSWORD='ci-viewer'\nTZ='Etc/UTC'\n" "$RUNNER_TEMP/data" > .env
+      - name: Panel HTTP guards (pwsh, Docker stubbed)
+        run: bash tests/panel-http.sh
       - name: Start and set up
         run: docker compose up -d
       - name: Quality profiles
@@ -148,7 +150,7 @@ jobs:
         shell: powershell
         run: |
           Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
-          $found = 'install.ps1', 'uninstall.ps1' | ForEach-Object {
+          $found = 'install.ps1', 'uninstall.ps1', 'panel/panel.ps1', 'panel/common.ps1' | ForEach-Object {
             Invoke-ScriptAnalyzer -Path $_ -Severity Warning, Error -ExcludeRule PSAvoidUsingWriteHost, PSUseShouldProcessForStateChangingFunctions
           }
           $found | Format-Table -AutoSize

@@ -406,13 +406,22 @@ def configure_prowlarr(prowlarr):
     tag = next((t for t in tags if t['label'] == 'flaresolverr'), None)
     if tag is None:
         tag = prowlarr.request('tag', {'label': 'flaresolverr'}, 'POST')
-    prowlarr.provider(
-        'indexerproxy',
-        'FlareSolverr',
-        'FlareSolverr',
-        {'host': FLARESOLVERR, 'requestTimeout': 60},
-        tags=[tag['id']],
-    )
+    # Prowlarr tests FlareSolverr on save, and its browser can take a minute to warm up after start.
+    for attempt in range(6):
+        try:
+            prowlarr.provider(
+                'indexerproxy',
+                'FlareSolverr',
+                'FlareSolverr',
+                {'host': FLARESOLVERR, 'requestTimeout': 60},
+                tags=[tag['id']],
+            )
+            break
+        except (urllib.error.HTTPError, TimeoutError) as error:
+            if attempt == 5:
+                print('Prowlarr: FlareSolverr not ready (%s); the next setup tries again' % type(error).__name__, flush=True)
+            else:
+                time.sleep(15)
     prowlarr.provider(
         'downloadclient',
         'QBittorrent',
