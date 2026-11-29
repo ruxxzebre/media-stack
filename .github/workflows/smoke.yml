@@ -1,0 +1,60 @@
+name: smoke
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  stack:
+    # The whole stack with the VPN replaced (tests/compose.ci.yml), checked through the apps' APIs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash # with pipefail, so `configure | tee` fails when configure does
+    env:
+      COMPOSE_FILE: docker-compose.yml:tests/compose.ci.yml
+    steps:
+      - uses: actions/checkout@v4
+      - name: Settings
+        run: |
+          mkdir -p "$RUNNER_TEMP/data"
+          printf "DATA_DIR='%s'\nJELLYFIN_PASSWORD='ci-\$password'\nTZ='Etc/UTC'\n" "$RUNNER_TEMP/data" > .env
+      - name: Start and set up
+        run: docker compose up -d
+      - name: Quality profiles
+        run: docker compose run --rm recyclarr sync
+      - name: Check the wiring
+        run: docker compose run --rm -v "$PWD/tests:/tests:ro" --entrypoint python3 configure /tests/smoke.py
+      - name: Setup again changes nothing
+        run: |
+          docker compose run --rm configure | tee rerun.log
+          grep -q 'Prowlarr: indexers present' rerun.log
+          ! grep -q 'added library' rerun.log
+          docker compose run --rm --no-deps prepare
+      - name: Logs
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --tail 60
+
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint
+        shell: powershell
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $found = Invoke-ScriptAnalyzer -Path install.ps1 -Severity Warning, Error -ExcludeRule PSAvoidUsingWriteHost, PSUseShouldProcessForStateChangingFunctions
+          $found | Format-Table -AutoSize
+          if ($found) { throw 'PSScriptAnalyzer found problems' }
+      - name: Tests (Windows PowerShell 5.1, which irm | iex uses)
+        shell: powershell
+        run: |
+          Install-Module Pester -MinimumVersion 5.5 -Force -SkipPublisherCheck -Scope CurrentUser
+          Import-Module Pester -MinimumVersion 5.5
+          $result = Invoke-Pester -Path tests -PassThru -Output Detailed
+          if ($result.FailedCount -gt 0) { throw "$($result.FailedCount) tests failed" }

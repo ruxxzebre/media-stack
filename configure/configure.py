@@ -1,0 +1,512 @@
+"""Prepare configs before the apps start, then wire the apps together through their APIs.
+
+`prepare` runs with no network before any app starts: it writes API keys and deployment settings
+into each app's config so nothing has to be copied from a web page. `connect` runs inside the VPN
+container's network once the apps are healthy and is safe to repeat: every integration is created
+or updated by name, and settings made in the web pages are left alone.
+
+Ported from the stacks lab (clusters/mainframe/apps/media/configure-*.py).
+"""
+
+import configparser
+import json
+import os
+from pathlib import Path
+import secrets
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+
+# Fixed addresses on the compose network (docker-compose.yml). DNS inside the VPN container goes
+# through the tunnel, so the apps outside it are reached by IP, never by name.
+VPN_HOST = '172.30.0.2'  # gluetun: qBittorrent, Prowlarr, FlareSolverr (and Jackett) live here
+APPS = {
+    # name: (address, root folder, download-client category field, config port)
+    'sonarr': ('http://172.30.0.3:8989', '/data/media/tv', 'tvCategory', 8989),
+    'radarr': ('http://172.30.0.4:7878', '/data/media/movies', 'movieCategory', 7878),
+}
+JELLYFIN = 'http://172.30.0.5:8096'
+PROWLARR = 'http://127.0.0.1:9696'
+QBIT = 'http://127.0.0.1:8080'
+FLARESOLVERR = 'http://127.0.0.1:8191'
+JACKETT_PORT = 9117
+OWNER = (1000, 1000)  # PUID/PGID of the linuxserver images and recyclarr
+
+CFG = Path('/cfg')
+KEYS = Path('/keys')
+DATA = Path('/data')
+DATA_DIRS = ('torrents', 'media/tv', 'media/movies')
+LIBRARIES = {'Movies': ('movies', '/data/media/movies'), 'Shows': ('tvshows', '/data/media/tv')}
+
+step = 'start'
+
+
+def chown(path):
+    try:
+        os.chown(path, *OWNER)
+    except OSError:
+        pass  # Windows bind mounts have no Unix owners; the apps can write there regardless
+
+
+def chown_tree(root):
+    chown(root)
+    for parent, dirs, files in os.walk(root):
+        for name in dirs + files:
+            chown(os.path.join(parent, name))
+
+
+def write_private(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(content)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    chown(path)
+
+
+def read_json(path):
+    value = json.loads(path.read_text()) if path.exists() else {}
+    if not isinstance(value, dict):
+        raise ValueError('Configuration must be a JSON object')
+    return value
+
+
+def require_key(key):
+    if not isinstance(key, str) or len(key) != 32 or any(c not in '0123456789abcdef' for c in key.lower()):
+        raise ValueError('Existing API key is missing or invalid')
+    return key
+
+
+# ---------------------------------------------------------------------------------------------
+# prepare
+
+
+def servarr_config(path, port, update_mechanism='Docker'):
+    """Write the deployment settings of a Sonarr, Radarr or Prowlarr config.xml; return its key."""
+    config = ET.parse(path).getroot() if path.exists() else ET.Element('Config')
+    key = require_key(config.findtext('ApiKey')) if config.findtext('ApiKey') else secrets.token_hex(16)
+    # External: no login page. The web pages are published on 127.0.0.1 only (docker-compose.yml).
+    for name, value in {
+        'ApiKey': key,
+        'BindAddress': '*',
+        'Port': str(port),
+        'UrlBase': '',
+        'EnableSsl': 'False',
+        'LaunchBrowser': 'False',
+        'AuthenticationMethod': 'External',
+        'AuthenticationRequired': 'DisabledForLocalAddresses',
+        'UpdateAutomatically': 'False',
+        'UpdateMechanism': update_mechanism,
+        'AnalyticsEnabled': 'False',
+    }.items():
+        element = config.find(name)
+        if element is None:
+            element = ET.SubElement(config, name)
+        element.text = value
+    write_private(path, ET.tostring(config, encoding='unicode') + '\n')
+    return key
+
+
+QBIT_SETTINGS = {
+    'BitTorrent': {
+        # Bind torrent traffic to the VPN interface: if the tunnel drops, torrents stop.
+        'Session\\Interface': 'tun0',
+        'Session\\InterfaceName': 'tun0',
+        'Session\\DefaultSavePath': '/data/torrents/',
+        'Session\\TempPathEnabled': 'false',
+    },
+    'Preferences': {
+        'WebUI\\Port': '8080',
+        # No password from this computer or the compose network; the page is on 127.0.0.1 only.
+        'WebUI\\LocalHostAuth': 'false',
+        'WebUI\\AuthSubnetWhitelistEnabled': 'true',
+        'WebUI\\AuthSubnetWhitelist': '127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16',
+        'WebUI\\HostHeaderValidation': 'false',
+    },
+}
+
+
+def qbit_config(path):
+    config = configparser.RawConfigParser(strict=False, interpolation=None, delimiters=('=',))
+    config.optionxform = str  # qBittorrent keys are case-sensitive
+    if path.exists():
+        config.read(path, encoding='utf-8')
+    for section, values in QBIT_SETTINGS.items():
+        if not config.has_section(section):
+            config.add_section(section)
+        for key, value in values.items():
+            config.set(section, key, value)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False, encoding='utf-8') as stream:
+        config.write(stream, space_around_delimiters=False)
+    os.replace(stream.name, path)
+    chown(path)
+
+
+def jackett_config(jackett, qbit_root, plugin):
+    """Only when the Jackett service is enabled: its key, FlareSolverr and the qBittorrent plugin."""
+    server_path = jackett / 'Jackett/ServerConfig.json'
+    server = read_json(server_path)
+    key = require_key(server['APIKey']) if server.get('APIKey') else secrets.token_hex(16)
+    server.update(
+        APIKey=key,
+        Port=JACKETT_PORT,
+        AllowExternal=True,
+        UpdateDisabled=True,
+        FlareSolverrUrl=FLARESOLVERR,
+        FlareSolverrMaxTimeout=60000,
+    )
+    write_private(server_path, json.dumps(server, indent=2) + '\n')
+
+    engines = qbit_root / 'qBittorrent/nova3/engines'
+    settings_path = engines / 'jackett.json'
+    settings = read_json(settings_path)
+    settings.setdefault('tracker_first', False)
+    settings.setdefault('thread_count', 5)
+    settings.update(api_key=key, url='http://127.0.0.1:%d' % JACKETT_PORT)
+    write_private(settings_path, json.dumps(settings, indent=2) + '\n')
+    write_private(engines / 'jackett.py', plugin.read_text())
+    (engines / '__init__.py').touch(exist_ok=True)
+
+
+def prepare():
+    global step
+    for sub in DATA_DIRS:
+        path = DATA / sub
+        path.mkdir(parents=True, exist_ok=True)
+        chown(path)
+        chown(path.parent)
+
+    step = 'prepare qbittorrent'
+    qbit_config(CFG / 'qbittorrent/qBittorrent/qBittorrent.conf')
+
+    keys = {}
+    step = 'prepare prowlarr'
+    keys['prowlarr'] = servarr_config(CFG / 'prowlarr/config.xml', 9696)
+    for name, (_, _, _, port) in APPS.items():
+        step = 'prepare ' + name
+        keys[name] = servarr_config(CFG / name / 'config.xml', port)
+
+    jackett = CFG / 'jackett'
+    if jackett.is_dir():
+        step = 'prepare jackett'
+        jackett_config(jackett, CFG / 'qbittorrent', Path(__file__).with_name('jackett.py'))
+
+    step = 'prepare keys'
+    KEYS.mkdir(parents=True, exist_ok=True)
+    for name, key in keys.items():
+        write_private(KEYS / (name + '.key'), key)
+    chown(KEYS)
+
+    for name in ('qbittorrent', 'prowlarr', 'sonarr', 'radarr', 'jackett', 'recyclarr'):
+        if (CFG / name).is_dir():
+            chown_tree(CFG / name)
+    print('Configs prepared', flush=True)
+
+
+# ---------------------------------------------------------------------------------------------
+# connect
+
+
+class ServarrAPI:
+    def __init__(self, api_key, base, version='v1'):
+        self.api_key = require_key(api_key)
+        self.base = base
+        self.version = version
+        # Never send local requests or API keys through environment proxies.
+        self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def request(self, path, data=None, method=None):
+        body = json.dumps(data).encode() if data is not None else None
+        request = urllib.request.Request(
+            self.base + '/api/' + self.version + '/' + path,
+            data=body,
+            method=method,
+            headers={'X-Api-Key': self.api_key, 'Content-Type': 'application/json'},
+        )
+        with self.http.open(request, timeout=90) as response:
+            raw = response.read()
+            return json.loads(raw) if raw else None
+
+    def provider(self, endpoint, implementation, name, fields, **attributes):
+        """Create or update the provider called `name`; leave every other provider alone."""
+        existing = [p for p in self.request(endpoint) if p['name'] == name]
+        if len(existing) > 1:
+            raise ValueError('Duplicate managed provider names')
+        if existing:
+            provider = existing[0]
+            if provider['implementation'] != implementation:
+                raise ValueError('Managed provider name belongs to another implementation')
+        else:
+            provider = next(p for p in self.request(endpoint + '/schema') if p['implementation'] == implementation)
+        previous = json.dumps(provider, sort_keys=True)
+        if 'tags' in attributes:
+            attributes['tags'] = sorted(set(provider.get('tags', [])) | set(attributes['tags']))
+        provider.update(name=name, **{k: v for k, v in attributes.items() if k in provider or k == 'tags'})
+        available = {field['name']: field for field in provider['fields']}
+        for field, value in fields.items():
+            available[field]['value'] = value
+        if existing and previous == json.dumps(provider, sort_keys=True):
+            return
+        if existing:
+            self.request(endpoint + '/' + str(provider['id']), provider, 'PUT')
+        else:
+            provider.pop('id', None)
+            self.request(endpoint, provider, 'POST')
+
+
+def wait_for(url, deadline, headers=None):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    while True:
+        try:
+            with opener.open(urllib.request.Request(url, headers=headers or {}), timeout=5) as response:
+                if response.status == 200:
+                    return
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            pass
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Timed out waiting for a service')
+        time.sleep(2)
+
+
+# Seeding keeps finished torrents shared; other qBittorrent preferences stay the user's.
+SEEDING_PREFERENCES = {
+    'queueing_enabled': True,
+    'max_active_downloads': 3,
+    'max_active_uploads': 25,
+    'max_active_torrents': 28,
+    'dont_count_slow_torrents': True,
+    'announce_to_all_trackers': True,
+    'reannounce_when_address_changed': True,
+}
+
+
+def seed_preferences(http):
+    base = QBIT + '/api/v2/app/'
+    with http.open(base + 'preferences', timeout=30) as response:
+        current = json.load(response)
+    changed = {k: v for k, v in SEEDING_PREFERENCES.items() if current.get(k) != v}
+    if changed:
+        body = urllib.parse.urlencode({'json': json.dumps(changed)}).encode()
+        with http.open(urllib.request.Request(base + 'setPreferences', data=body), timeout=30):
+            pass
+
+
+# Public indexers kept present in Prowlarr, by definition name, with the tags they need. A missing
+# one is added; an existing one keeps the user's settings; indexers the user adds are never
+# touched. forceSave: a site that is down today must not stop setup.
+PUBLIC_INDEXERS = {
+    '1337x': ['flaresolverr'],
+    'Knaben': [],
+    'limetorrents': [],
+    'thepiratebay': [],
+    'torrentdownload': [],
+}
+
+
+def ensure_indexers(api, tags):
+    present = {indexer['definitionName'] for indexer in api.request('indexer')}
+    missing = [name for name in PUBLIC_INDEXERS if name not in present]
+    if not missing:
+        return []
+    profile = min(p['id'] for p in api.request('appprofile'))
+    schema = {d['definitionName']: d for d in api.request('indexer/schema')}
+    for name in missing:
+        indexer = schema[name]
+        indexer.pop('id', None)
+        indexer.update(enable=True, appProfileId=profile, tags=[tags[t] for t in PUBLIC_INDEXERS[name]])
+        api.request('indexer?forceSave=true', indexer, 'POST')
+    return missing
+
+
+def configure_prowlarr(prowlarr):
+    tags = prowlarr.request('tag')
+    tag = next((t for t in tags if t['label'] == 'flaresolverr'), None)
+    if tag is None:
+        tag = prowlarr.request('tag', {'label': 'flaresolverr'}, 'POST')
+    prowlarr.provider(
+        'indexerproxy',
+        'FlareSolverr',
+        'FlareSolverr',
+        {'host': FLARESOLVERR, 'requestTimeout': 60},
+        tags=[tag['id']],
+    )
+    prowlarr.provider(
+        'downloadclient',
+        'QBittorrent',
+        'qBittorrent',
+        {'host': '127.0.0.1', 'port': 8080, 'useSsl': False, 'urlBase': '', 'username': '', 'password': '',
+         'category': 'prowlarr'},
+        enable=True,
+        priority=1,
+    )
+    added = ensure_indexers(prowlarr, {'flaresolverr': tag['id']})
+    print('Prowlarr: added indexers ' + ', '.join(added) if added else 'Prowlarr: indexers present', flush=True)
+
+
+def configure_app(api, name, jellyfin_key):
+    _, root, category, _ = APPS[name]
+    for endpoint, settings in (
+        ('config/mediamanagement', {'copyUsingHardlinks': True}),
+        ('config/downloadclient', {'enableCompletedDownloadHandling': True}),
+    ):
+        current = api.request(endpoint)
+        if any(current.get(key) != value for key, value in settings.items()):
+            current.update(settings)
+            api.request(endpoint + '/' + str(current['id']), current, 'PUT')
+    if not any(folder['path'].rstrip('/') == root for folder in api.request('rootfolder')):
+        api.request('rootfolder', {'path': root}, 'POST')
+    api.provider(
+        'downloadclient',
+        'QBittorrent',
+        'qBittorrent',
+        {'host': VPN_HOST, 'port': 8080, 'useSsl': False, 'urlBase': '', 'username': '', 'password': '',
+         category: name},
+        enable=True,
+        priority=1,
+        removeCompletedDownloads=False,
+        removeFailedDownloads=False,
+    )
+    if jellyfin_key:
+        # File watching does not work on a Windows folder: tell Jellyfin about every import.
+        triggers = ('onDownload', 'onUpgrade', 'onImportComplete', 'onRename', 'onSeriesDelete',
+                    'onEpisodeFileDelete', 'onMovieDelete', 'onMovieFileDelete')
+        host = urllib.parse.urlsplit(JELLYFIN)
+        api.provider(
+            'notification',
+            'MediaBrowser',
+            'Jellyfin',
+            {'host': host.hostname, 'port': host.port, 'useSsl': False, 'apiKey': jellyfin_key,
+             'notify': False, 'updateLibrary': True},
+            **{trigger: True for trigger in triggers},
+        )
+
+
+class Jellyfin:
+    CLIENT = 'MediaBrowser Client="media-stack", Device="configure", DeviceId="media-stack-configure", Version="1.0.0"'
+
+    def __init__(self):
+        self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.token = None
+
+    def request(self, path, data=None, method=None):
+        auth = self.CLIENT + (', Token="%s"' % self.token if self.token else '')
+        request = urllib.request.Request(
+            JELLYFIN + path,
+            data=json.dumps(data).encode() if data is not None else None,
+            method=method or ('POST' if data is not None else 'GET'),
+            headers={'Authorization': auth, 'Content-Type': 'application/json'},
+        )
+        with self.http.open(request, timeout=60) as response:
+            raw = response.read()
+            return json.loads(raw) if raw else None
+
+
+def configure_jellyfin(user, password):
+    """Finish the first-run wizard, add the libraries; return an API key for Sonarr and Radarr."""
+    global step
+    jf = Jellyfin()
+    if not jf.request('/System/Info/Public').get('StartupWizardCompleted'):
+        step = 'jellyfin wizard'
+        if not password:
+            raise ValueError('JELLYFIN_PASSWORD is empty')
+        jf.request('/Startup/Configuration',
+                   {'UICulture': 'en-US', 'MetadataCountryCode': 'US', 'PreferredMetadataLanguage': 'en'})
+        jf.request('/Startup/User')
+        jf.request('/Startup/User', {'Name': user, 'Password': password})
+        jf.request('/Startup/RemoteAccess', {'EnableRemoteAccess': True, 'EnableAutomaticPortMapping': False})
+        jf.request('/Startup/Complete', {})
+        print('Jellyfin: first-run setup done, user ' + user, flush=True)
+
+    step = 'jellyfin login'
+    key_path = KEYS / 'jellyfin.key'
+    if key_path.exists():
+        jf.token = key_path.read_text().strip()
+        try:
+            jf.request('/System/Info')
+        except urllib.error.HTTPError:
+            jf.token = None
+    if jf.token is None:
+        try:
+            login = jf.request('/Users/AuthenticateByName', {'Username': user, 'Pw': password})
+        except urllib.error.HTTPError:
+            # The user changed the password in Jellyfin: their setup wins, skip the automatic parts.
+            print('Jellyfin: login with the installer password failed; libraries left as they are', flush=True)
+            return None
+        jf.token = login['AccessToken']
+        keys = jf.request('/Auth/Keys')['Items']
+        if not any(k.get('AppName') == 'media-stack' for k in keys):
+            jf.request('/Auth/Keys?app=media-stack', method='POST')
+            keys = jf.request('/Auth/Keys')['Items']
+        jf.token = next(k['AccessToken'] for k in keys if k.get('AppName') == 'media-stack')
+        write_private(key_path, jf.token)
+
+    step = 'jellyfin libraries'
+    folders = jf.request('/Library/VirtualFolders')
+    present = {location.rstrip('/') for folder in folders for location in folder.get('Locations', [])}
+    for name, (kind, path) in LIBRARIES.items():
+        if path not in present:
+            query = urllib.parse.urlencode({'name': name, 'collectionType': kind, 'paths': path, 'refreshLibrary': 'true'})
+            jf.request('/Library/VirtualFolders?' + query, {'LibraryOptions': {}})
+            print('Jellyfin: added library ' + name, flush=True)
+    return jf.token
+
+
+def connect():
+    global step
+    deadline = time.monotonic() + 600
+    step = 'wait for apps'
+    for url in (PROWLARR + '/ping', FLARESOLVERR + '/health', QBIT + '/api/v2/app/version', JELLYFIN + '/health'):
+        wait_for(url, deadline)
+    for base, _, _, _ in APPS.values():
+        wait_for(base + '/ping', deadline)
+
+    step = 'qbittorrent preferences'
+    http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    seed_preferences(http)
+
+    step = 'prowlarr'
+    prowlarr = ServarrAPI((KEYS / 'prowlarr.key').read_text().strip(), PROWLARR)
+    configure_prowlarr(prowlarr)
+
+    step = 'jellyfin'
+    jellyfin_key = configure_jellyfin(os.environ.get('JELLYFIN_USER') or 'admin', os.environ.get('JELLYFIN_PASSWORD', ''))
+
+    for name, (base, _, _, _) in APPS.items():
+        step = name
+        key = (KEYS / (name + '.key')).read_text().strip()
+        api = ServarrAPI(key, base, 'v3')
+        configure_app(api, name, jellyfin_key)
+        prowlarr.provider(
+            'applications',
+            name.title(),
+            name.title(),
+            {'prowlarrUrl': 'http://%s:9696' % VPN_HOST, 'baseUrl': base, 'apiKey': key},
+            syncLevel='fullSync',
+        )
+        print(name.title() + ': root folder, qBittorrent, Jellyfin and Prowlarr sync configured', flush=True)
+    print('Setup complete', flush=True)
+
+
+if __name__ == '__main__':
+    try:
+        if sys.argv[1:] == ['prepare']:
+            prepare()
+        elif sys.argv[1:] == ['connect']:
+            connect()
+        else:
+            raise ValueError('Expected prepare or connect')
+    except Exception as error:
+        # Responses can contain API keys: report the step, the error class and the HTTP status only.
+        status = ' HTTP %d %s' % (error.code, urllib.parse.urlsplit(error.url).path) if isinstance(error, urllib.error.HTTPError) else ''
+        print('Setup failed at %s: %s%s' % (step, type(error).__name__, status), file=sys.stderr)
+        sys.exit(1)

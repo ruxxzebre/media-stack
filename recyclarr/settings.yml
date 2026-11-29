@@ -1,0 +1,12 @@
+# Pinned guide revisions, so a guide change never alters the profiles without a commit here.
+resource_providers:
+  - name: pinned-trash-guides
+    type: trash-guides
+    clone_url: https://github.com/TRaSH-Guides/Guides.git
+    reference: e7c97a676743d7430fc1c5808701c48252a2ac63
+    replace_default: true
+  - name: pinned-config-templates
+    type: config-templates
+    clone_url: https://github.com/recyclarr/config-templates.git
+    reference: 89eebadd429952069182a22930af4d768cacda36
+    replace_default: true

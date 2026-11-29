@@ -1,0 +1,228 @@
+# Media stack: Sonarr, Radarr, Prowlarr, qBittorrent, FlareSolverr and Jellyfin behind Mullvad.
+# install.ps1 writes .env and gluetun/wireguard/wg0.conf, then runs `docker compose up -d`.
+#
+# Inside the VPN (network_mode: service:gluetun): qBittorrent, Prowlarr, FlareSolverr, Jackett.
+# Outside it, on fixed addresses: Sonarr, Radarr, Jellyfin. The VPN container's DNS goes through the
+# tunnel, so Prowlarr reaches Sonarr and Radarr by these IPs (configure/configure.py uses them too).
+#
+# Web pages are published on 127.0.0.1 only and have no login. Jellyfin is published on the local
+# network so a TV or phone can play; it has its own login.
+
+name: media-stack
+
+x-linuxserver: &linuxserver
+  restart: unless-stopped
+  environment: &lsenv
+    PUID: "1000"
+    PGID: "1000"
+    UMASK: "002"
+    TZ: ${TZ:-Etc/UTC}
+
+x-in-vpn: &in-vpn
+  network_mode: service:gluetun
+  depends_on: &vpn-ready
+    gluetun:
+      condition: service_healthy
+    prepare:
+      condition: service_completed_successfully
+
+services:
+  gluetun:
+    image: docker.io/qmcgaw/gluetun@sha256:ad6b604e0cecc917a5cb6a8de55cd167ba415da8b7ec13456abb871a84be3c30
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun:/dev/net/tun]
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      # The Mullvad WireGuard file the installer copied, exactly as Mullvad generated it.
+      VPN_SERVICE_PROVIDER: custom
+      VPN_TYPE: wireguard
+      VPN_INTERFACE: tun0
+      FIREWALL_INPUT_PORTS: "8080,9696,9117"
+      FIREWALL_OUTBOUND_SUBNETS: 172.30.0.0/24
+      HTTP_CONTROL_SERVER_LOG: "off"
+    volumes:
+      - ./gluetun/wireguard:/gluetun/wireguard:ro
+    ports:
+      - 127.0.0.1:8080:8080 # qBittorrent
+      - 127.0.0.1:9696:9696 # Prowlarr
+      # - 127.0.0.1:9117:9117 # Jackett
+    networks:
+      media:
+        ipv4_address: 172.30.0.2
+
+  # Writes API keys and deployment settings before any app starts (configure/configure.py).
+  prepare:
+    image: &python lscr.io/linuxserver/qbittorrent@sha256:abbf2aeeb58b641977a012d0ab69939eb277cb827078450b142f782b1cd6893c
+    entrypoint: [python3, /configure/configure.py, prepare]
+    network_mode: none
+    volumes:
+      - ./configure:/configure:ro
+      - qbittorrent:/cfg/qbittorrent
+      - prowlarr:/cfg/prowlarr
+      - sonarr:/cfg/sonarr
+      - radarr:/cfg/radarr
+      # - jackett:/cfg/jackett
+      - recyclarr:/cfg/recyclarr
+      - keys:/keys
+      - &data
+        type: bind
+        source: ${DATA_DIR:?DATA_DIR is not set; run install.ps1}
+        target: /data
+
+  qbittorrent:
+    <<: [*linuxserver, *in-vpn]
+    image: lscr.io/linuxserver/qbittorrent@sha256:abbf2aeeb58b641977a012d0ab69939eb277cb827078450b142f782b1cd6893c
+    environment:
+      <<: *lsenv
+      WEBUI_PORT: "8080"
+    volumes:
+      - qbittorrent:/config
+      - *data
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:8080/api/v2/app/version]
+      interval: 10s
+      retries: 30
+
+  prowlarr:
+    <<: [*linuxserver, *in-vpn]
+    image: docker.io/linuxserver/prowlarr@sha256:f2b26429893d4c4cb71941b7ee50b1bdecd9d5f9f9e02d5410615e9f4f7c8d95
+    volumes:
+      - prowlarr:/config
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:9696/ping]
+      interval: 10s
+      retries: 30
+
+  flaresolverr:
+    <<: *in-vpn
+    image: ghcr.io/flaresolverr/flaresolverr@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      LOG_LEVEL: info
+
+  # Jackett is off: Prowlarr covers the same indexers. To turn it on, uncomment this service, the
+  # jackett volume (here and under prepare and volumes) and the 9117 port line under gluetun.
+  # jackett:
+  #   <<: [*linuxserver, *in-vpn]
+  #   image: docker.io/linuxserver/jackett@sha256:db88a0d72753c75a21156ae422af16a75963788bcd1763ea12e75cf9413ba2f0
+  #   environment:
+  #     <<: *lsenv
+  #     AUTO_UPDATE: "false"
+  #   volumes:
+  #     - jackett:/config
+
+  sonarr:
+    <<: *linuxserver
+    image: lscr.io/linuxserver/sonarr:4.0.19.2979-ls324@sha256:82172b363f9eddc02aca544f880a044f2ceb9aaf190bc87e4454e2f705eb91d0
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+    volumes:
+      - sonarr:/config
+      - *data
+    ports:
+      - 127.0.0.1:8989:8989
+    networks:
+      media:
+        ipv4_address: 172.30.0.3
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:8989/ping]
+      interval: 10s
+      retries: 30
+
+  radarr:
+    <<: *linuxserver
+    image: lscr.io/linuxserver/radarr:6.3.0.10514-ls316@sha256:fe051413dfd91b383ba04910552e83fb0306895fefee275c48dafe7bb90807dc
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+    volumes:
+      - radarr:/config
+      - *data
+    ports:
+      - 127.0.0.1:7878:7878
+    networks:
+      media:
+        ipv4_address: 172.30.0.4
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:7878/ping]
+      interval: 10s
+      retries: 30
+
+  jellyfin:
+    image: docker.io/jellyfin/jellyfin:10.11.11@sha256:aefb67e6a7ff1debdd154a78a7bbb780fd0c873d8639210a7f6a2016ad2b35db
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+    volumes:
+      - jellyfin-config:/config
+      - jellyfin-cache:/cache
+      - *data
+    ports:
+      - ${JELLYFIN_BIND:-0.0.0.0}:8096:8096
+    networks:
+      media:
+        ipv4_address: 172.30.0.5
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:8096/health]
+      interval: 10s
+      retries: 30
+
+  # Wires everything together through the apps' APIs, then exits. Safe to run again.
+  configure:
+    image: *python
+    entrypoint: [python3, /configure/configure.py, connect]
+    network_mode: service:gluetun
+    environment:
+      JELLYFIN_USER: ${JELLYFIN_USER:-admin}
+      JELLYFIN_PASSWORD: ${JELLYFIN_PASSWORD:-}
+    volumes:
+      - ./configure:/configure:ro
+      - keys:/keys
+    depends_on:
+      <<: *vpn-ready
+      qbittorrent: {condition: service_healthy}
+      prowlarr: {condition: service_healthy}
+      flaresolverr: {condition: service_started}
+      sonarr: {condition: service_healthy}
+      radarr: {condition: service_healthy}
+      jellyfin: {condition: service_healthy}
+
+  # TRaSH quality profiles for Sonarr and Radarr, synced daily (recyclarr/recyclarr.yml).
+  recyclarr:
+    image: ghcr.io/recyclarr/recyclarr:8.7.2@sha256:6e69e009e1cd7493ff6093e8e187b5d3788c75b4a2c0c5127b6a1beda1c19728
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      CRON_SCHEDULE: "@daily"
+    volumes:
+      - recyclarr:/config
+      - ./recyclarr/recyclarr.yml:/config/recyclarr.yml:ro
+      - ./recyclarr/settings.yml:/config/settings.yml:ro
+      - keys:/keys:ro
+    depends_on:
+      configure:
+        condition: service_completed_successfully
+    networks:
+      media:
+        ipv4_address: 172.30.0.6
+
+networks:
+  media:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  qbittorrent:
+  prowlarr:
+  sonarr:
+  radarr:
+  jellyfin-config:
+  jellyfin-cache:
+  recyclarr:
+  keys:
+  # jackett:
