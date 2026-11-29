@@ -109,8 +109,12 @@ site behind a Cloudflare check, give the indexer the `flaresolverr` tag.
 
 ## Updating, stopping, starting
 
-- **Update:** run the install line again. Settings, the VPN file and the library are kept. To switch
-  VPN servers, answer `N` when it asks about the VPN file.
+- **Update:** nothing to do. When a new release is out, the Media Stack page installs it on its own,
+  at night or within half an hour of signing in, at most once a day. If that update fails, it puts
+  the previous release back. **Settings > Updates** shows the last result, has an **Update** button,
+  and a switch to turn the automatic updates off. Running the install line again also updates.
+  Settings, the VPN file and the library are always kept. To switch VPN servers, use
+  **Replace VPN file** on the page (or answer `N` when the installer asks about the VPN file).
 - **Stop or start:** use Docker Desktop's **Containers** page (the `media-stack` group). The stack
   starts again on its own when Docker Desktop starts.
 
@@ -157,7 +161,7 @@ label. For scripts: `MEDIA_STACK_YES=1` skips the question (and never removes Do
 - [docker-compose.yml](docker-compose.yml): qBittorrent, Prowlarr and FlareSolverr share the VPN
   container's network ([gluetun](https://github.com/qdm12/gluetun)), so their traffic cannot leave
   outside the tunnel. qBittorrent is also bound to the tunnel interface. Sonarr, Radarr and Jellyfin
-  run beside it on fixed addresses. Images are pinned by digest.
+  run beside it on fixed addresses. Images are pinned by tag and digest.
 - [caddy/Caddyfile](caddy/Caddyfile): [Caddy](https://caddyserver.com) is the only container with
   ports on this computer, and every address goes through it. Each app port serves only that app, so
   Jellyfin's network port leads nowhere else. The pages without a login answer only to `localhost`,
@@ -172,6 +176,14 @@ label. For scripts: `MEDIA_STACK_YES=1` skips the question (and never removes Do
 - Jackett is included but commented out; the comments in `docker-compose.yml` say how to turn it on.
 - Mullvad has no port forwarding, so other peers can't connect in. Downloading works normally, but
   seeding is weaker than with an open port.
+
+### Where updates come from
+
+Every image is pinned (tag and digest), so an install never changes under you. Once a week
+[Renovate](https://docs.renovatebot.com) opens one pull request that moves the pinned images forward
+([renovate.json](renovate.json)); CI runs the whole stack on it, and also weekly on its own. After
+merging, `bin/release.sh v1.2.3` tags a release. Installs from a release follow the newest release
+(never a pre-release, never `main`), so that is the moment everyone's panel picks it up.
 
 The app settings live in Docker volumes, not in the library folder. [Removing it](#removing-it)
 deletes those settings; the library folder is never touched.

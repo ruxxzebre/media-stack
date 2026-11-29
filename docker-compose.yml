@@ -31,7 +31,7 @@ x-in-vpn: &in-vpn
 
 services:
   gluetun:
-    image: docker.io/qmcgaw/gluetun@sha256:ad6b604e0cecc917a5cb6a8de55cd167ba415da8b7ec13456abb871a84be3c30
+    image: docker.io/qmcgaw/gluetun:v3@sha256:ad6b604e0cecc917a5cb6a8de55cd167ba415da8b7ec13456abb871a84be3c30
     restart: unless-stopped
     cap_add: [NET_ADMIN]
     devices: [/dev/net/tun:/dev/net/tun]
@@ -52,7 +52,7 @@ services:
 
   # Writes API keys and deployment settings before any app starts (configure/configure.py).
   prepare:
-    image: &python lscr.io/linuxserver/qbittorrent@sha256:abbf2aeeb58b641977a012d0ab69939eb277cb827078450b142f782b1cd6893c
+    image: &python lscr.io/linuxserver/qbittorrent:latest@sha256:abbf2aeeb58b641977a012d0ab69939eb277cb827078450b142f782b1cd6893c
     entrypoint: [python3, /configure/configure.py, prepare]
     network_mode: none
     volumes:
@@ -71,7 +71,7 @@ services:
 
   qbittorrent:
     <<: [*linuxserver, *in-vpn]
-    image: lscr.io/linuxserver/qbittorrent@sha256:abbf2aeeb58b641977a012d0ab69939eb277cb827078450b142f782b1cd6893c
+    image: lscr.io/linuxserver/qbittorrent:latest@sha256:abbf2aeeb58b641977a012d0ab69939eb277cb827078450b142f782b1cd6893c
     environment:
       <<: *lsenv
       WEBUI_PORT: "8080"
@@ -85,7 +85,7 @@ services:
 
   prowlarr:
     <<: [*linuxserver, *in-vpn]
-    image: docker.io/linuxserver/prowlarr@sha256:f2b26429893d4c4cb71941b7ee50b1bdecd9d5f9f9e02d5410615e9f4f7c8d95
+    image: docker.io/linuxserver/prowlarr:latest@sha256:f2b26429893d4c4cb71941b7ee50b1bdecd9d5f9f9e02d5410615e9f4f7c8d95
     volumes:
       - prowlarr:/config
     healthcheck:
@@ -95,18 +95,22 @@ services:
 
   flaresolverr:
     <<: *in-vpn
-    image: ghcr.io/flaresolverr/flaresolverr@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
+    image: ghcr.io/flaresolverr/flaresolverr:latest@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
     restart: unless-stopped
     environment:
       TZ: ${TZ:-Etc/UTC}
       LOG_LEVEL: info
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8191/health', timeout=5)"]
+      interval: 10s
+      retries: 30
 
   # Jackett is off: Prowlarr covers the same indexers. To turn it on, uncomment this service, the
   # jackett volume (here and under prepare and volumes), the 9117 port line under caddy and the
   # jackett lines in caddy/Caddyfile.
   # jackett:
   #   <<: [*linuxserver, *in-vpn]
-  #   image: docker.io/linuxserver/jackett@sha256:db88a0d72753c75a21156ae422af16a75963788bcd1763ea12e75cf9413ba2f0
+  #   image: docker.io/linuxserver/jackett:latest@sha256:db88a0d72753c75a21156ae422af16a75963788bcd1763ea12e75cf9413ba2f0
   #   environment:
   #     <<: *lsenv
   #     AUTO_UPDATE: "false"
@@ -227,7 +231,7 @@ services:
       <<: *vpn-ready
       qbittorrent: {condition: service_healthy}
       prowlarr: {condition: service_healthy}
-      flaresolverr: {condition: service_started}
+      flaresolverr: {condition: service_healthy}
       sonarr: {condition: service_healthy}
       radarr: {condition: service_healthy}
       jellyfin: {condition: service_healthy}

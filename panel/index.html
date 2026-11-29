@@ -146,7 +146,7 @@
         <ol>
           <li>Join the same Wi-Fi as this computer.</li>
           <li>Install the <b>Jellyfin</b> app, or open a browser on it.</li>
-          <li>Go to <code class="lan-address">(shown once this computer is on a network)</code> and sign in the same way.</li>
+          <li>Go to <code class="lan-address">(shown once this computer is on a network)</code> and sign in as <b class="jf-viewer">tv</b>. Its password is in <a href="#settings">Settings</a>.</li>
         </ol>
         <a class="show-me" href="http://localhost:8096" data-app="jellyfin" target="_blank" rel="noopener noreferrer">Show me <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
       </details>
@@ -304,10 +304,12 @@
 
     <div class="grid-2">
       <div class="card">
-        <h2>Jellyfin login</h2>
-        <p>User <b class="jf-user">admin</b></p>
-        <p class="secret-row">Password <code id="jf-password" hidden></code> <button type="button" class="ghost small" id="reveal">Show</button></p>
-        <details><summary>Details</summary><p class="small-text">Saved in <code id="jf-file"></code>.</p></details>
+        <h2>Jellyfin logins</h2>
+        <p><b>On this computer</b>: user <b class="jf-user">admin</b></p>
+        <p class="secret-row">Password <code id="jf-password" hidden></code> <button type="button" class="ghost small reveal" data-who="admin" data-target="jf-password">Show</button></p>
+        <p id="viewer-login"><b>On your TV or phone</b>: user <b class="jf-viewer">tv</b></p>
+        <p class="secret-row" id="viewer-row">Password <code id="jf-viewer-password" hidden></code> <button type="button" class="ghost small reveal" data-who="viewer" data-target="jf-viewer-password">Show</button></p>
+        <details><summary>Details</summary><p class="small-text">The admin login can change settings; the <b class="jf-viewer">tv</b> login can only watch, so it's the one to type on a TV. Both are saved in <code id="jf-file"></code>.</p></details>
       </div>
       <div class="card">
         <h2>Watch on your TV</h2>
@@ -346,6 +348,8 @@
       <h2>Updates</h2>
       <p id="version-text" aria-live="polite">Checking for a new version...</p>
       <button type="button" class="act" data-action="update" data-confirm="Download and install the latest version? Your settings, VPN file and library are kept.">Update</button>
+      <p><label class="check-row"><input type="checkbox" id="auto-update"> Update on its own when a new version is out (at night, or just after the computer starts)</label></p>
+      <p id="update-result" class="small-text" aria-live="polite" hidden></p>
       <details><summary>Details</summary><p class="small-text">Installed in <code id="install-path"></code></p></details>
     </div>
   </section>

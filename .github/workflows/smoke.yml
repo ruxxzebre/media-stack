@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  # Weekly, so a change upstream (an image, an indexer, GitHub's runners) shows up before a release.
+  schedule:
+    - cron: '23 4 * * 1'
 
 jobs:
   stack:

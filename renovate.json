@@ -1,0 +1,26 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Weekly pull requests that move the pinned images (tag and digest) forward; CI tests each one, bin/release.sh ships them.",
+  "extends": ["config:recommended", "docker:pinDigests", ":semanticCommitsDisabled"],
+  "schedule": ["before 6am on monday"],
+  "prHourlyLimit": 0,
+  "packageRules": [
+    {
+      "description": "One pull request a week for every app image that only moved a little.",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
+      "groupName": "app images"
+    },
+    {
+      "description": "Major versions one by one, after a look at their release notes.",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "The CI stand-in for the VPN is not shipped.",
+      "matchFileNames": ["tests/**"],
+      "enabled": false
+    }
+  ]
+}

@@ -169,6 +169,8 @@ details[open] > summary::after { rotate: 225deg; translate: 0 2px; }
 .services li:last-child { border-bottom: 0; }
 .services li > span:last-child { display: inline-flex; align-items: center; font-weight: 700; }
 .secret-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.check-row { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.check-row input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--accent, #7c6bd6); flex: none; }
 .plain { list-style: none; padding: 0; }
 
 /* ---- Activity ---- */

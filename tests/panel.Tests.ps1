@@ -264,6 +264,60 @@ Describe 'ConvertTo-RedactedText' {
     It 'ignores secrets shorter than 3 characters' {
         ConvertTo-RedactedText 'a b c' @('a', '') | Should -Be 'a b c'
     }
+    It 'hides personal details: user folders, email addresses, partial keys' {
+        $out = ConvertTo-RedactedText 'C:\Users\someone\media-stack and /c/Users/someone/x, mail me@example.com, Private key: iLz...EI=' @()
+        $out | Should -Not -Match 'someone'
+        $out | Should -Not -Match 'me@example'
+        $out | Should -Not -Match 'iLz'
+        $out | Should -Match '\[user\]'
+        $out | Should -Match '\[email\]'
+    }
+    It 'keeps image digests and Public folders' {
+        $line = 'lscr.io/linuxserver/radarr:6.3.0@sha256:' + ('ab' * 32) + ' C:\Users\Public\x'
+        ConvertTo-RedactedText $line @() | Should -Be $line
+    }
+}
+
+Describe 'Updates' {
+    It 'orders release tags, a candidate before its release' {
+        (ConvertTo-ReleaseVersion 'v1.0.0-rc1') -lt (ConvertTo-ReleaseVersion 'v1.0.0-rc2') | Should -BeTrue
+        (ConvertTo-ReleaseVersion 'v1.0.0-rc2') -lt (ConvertTo-ReleaseVersion 'v1.0.0') | Should -BeTrue
+        (ConvertTo-ReleaseVersion 'v1.0.0') -lt (ConvertTo-ReleaseVersion 'v1.0.1') | Should -BeTrue
+        (ConvertTo-ReleaseVersion 'v1.9.0') -lt (ConvertTo-ReleaseVersion 'v1.10.0') | Should -BeTrue
+        ConvertTo-ReleaseVersion 'main' | Should -BeNullOrEmpty
+        ConvertTo-ReleaseVersion 'v1.0' | Should -BeNullOrEmpty
+    }
+    It 'checks at night or just after sign-in, at most once a day, and never when off' {
+        $night = [datetime]'2026-12-01T03:00:00'
+        $evening = [datetime]'2026-12-01T20:00:00'
+        $longAgo = $evening.AddDays(-3)
+        Test-AutoUpdateDue $true $night $null $null $longAgo | Should -BeTrue
+        Test-AutoUpdateDue $false $night $null $null $longAgo | Should -BeFalse
+        Test-AutoUpdateDue $true $evening $null $null $longAgo | Should -BeFalse
+        Test-AutoUpdateDue $true $evening $null $null $evening.AddMinutes(-10) | Should -BeTrue
+        Test-AutoUpdateDue $true $night $night.AddHours(-5) $null $longAgo | Should -BeFalse
+        Test-AutoUpdateDue $true $night $night.AddHours(-30) $night.AddMinutes(-20) $longAgo | Should -BeFalse
+        Test-AutoUpdateDue $true $night $night.AddHours(-30) $night.AddHours(-2) $longAgo | Should -BeTrue
+    }
+    It 'reads a saved time in either form' {
+        $now = [datetime]::SpecifyKind([datetime]'2026-12-01T03:00:00', [DateTimeKind]::Utc)
+        (ConvertTo-PanelDate $now.ToString('o')) | Should -Be $now
+        ConvertTo-PanelDate $now | Should -Be $now
+        ConvertTo-PanelDate '' | Should -BeNullOrEmpty
+        ConvertTo-PanelDate 'soon' | Should -BeNullOrEmpty
+    }
+    It 'keeps the automatic-update choice and defaults to on' {
+        (Get-UpdatePreference).auto | Should -BeTrue
+        Set-UpdatePreference @{ auto = $false }
+        (Get-UpdatePreference).auto | Should -BeFalse
+        Set-UpdatePreference @{ auto = $true; result = 'x' }
+        (Get-UpdatePreference).result | Should -Be 'x'
+    }
+    It 'says plainly whether an update is out' {
+        Get-UpdateMessage ([ordered]@{ installedRef = 'v1.0.0'; installed = 'a'; latestRef = 'v1.0.1'; behind = $true; reachable = $true; release = $true }) | Should -Match 'v1.0.1 is out'
+        Get-UpdateMessage ([ordered]@{ installedRef = 'v1.0.1'; installed = 'a'; latestRef = 'v1.0.1'; behind = $false; reachable = $true; release = $true }) | Should -Match 'latest version \(v1.0.1\)'
+        Get-UpdateMessage ([ordered]@{ installedRef = 'v1.0.1'; installed = 'a'; latestRef = ''; behind = $false; reachable = $false; release = $true }) | Should -Match 'Could not reach'
+    }
 }
 
 Describe 'Get-MediaStackSecret' {
@@ -315,26 +369,48 @@ Describe 'Plain-words failures' {
     It 'tells a dead Mullvad key from a missing file' {
         Get-GluetunAdvice 'INFO [healthcheck] unhealthy' | Should -Match '5 devices'
         Get-GluetunAdvice 'ERROR reading /gluetun/wireguard/wg0.conf: no such file or directory' | Should -Match 'missing'
+        # rc1's first install: the tunnel was up and passed nothing; the old advice said "offline".
+        $silent = 'WARN [vpn] restarting VPN because it failed to pass the healthcheck: startup check: dial tcp4: lookup github.com: i/o timeout'
+        Get-GluetunAdvice $silent | Should -Match 'one place at a time'
+        Get-GluetunAdvice $silent | Should -Not -Match 'online'
+        Get-GluetunAdvice 'dial udp: connect: network is unreachable' | Should -Match 'online'
     }
 }
 
 Describe 'Containers' {
     BeforeAll {
+        # The format Get-ContainerRow asks Docker for: name|network mode|id|state as JSON. A
+        # container without a health check has no Health key at all (FlareSolverr, recyclarr).
+        function New-InspectLine([string]$Name, [string]$Status, [string]$Health, [int]$Code, [string]$Started, [string]$Mode, [string]$Id) {
+            $state = [ordered]@{ Status = $Status; Running = ($Status -eq 'running'); ExitCode = $Code; StartedAt = $Started }
+            if ($Health) { $state.Health = [ordered]@{ Status = $Health; FailingStreak = 0 } }
+            '{0}|{1}|{2}|{3}' -f $Name, $Mode, $Id, (ConvertTo-Json -InputObject $state -Compress)
+        }
         $script:vpnId = 'a' * 64
         $script:rows = @(
-            ConvertFrom-ContainerLine "/media-stack-gluetun-1|running|healthy|0|2026-11-29T10:05:00.123456789Z|media-stack_media|$vpnId"
-            ConvertFrom-ContainerLine "/media-stack-qbittorrent-1|running|healthy|0|2026-11-29T10:06:00.5Z|container:$vpnId|$('b' * 64)"
-            ConvertFrom-ContainerLine "/media-stack-prowlarr-1|running|healthy|0|2026-11-29T10:01:00Z|container:$vpnId|$('c' * 64)"
-            ConvertFrom-ContainerLine "/media-stack-flaresolverr-1|running||0|2026-11-29T10:06:00Z|container:$('d' * 64)|$('e' * 64)"
-            ConvertFrom-ContainerLine "/media-stack-configure-1|exited||1|2026-11-29T10:06:00Z|container:$vpnId|$('f' * 64)"
-            ConvertFrom-ContainerLine "/media-stack-sonarr-1|running|unhealthy|0|2026-11-29T10:00:00Z|media-stack_media|$('1' * 64)"
+            ConvertFrom-ContainerLine (New-InspectLine '/media-stack-gluetun-1' running healthy 0 '2026-11-29T10:05:00.123456789Z' 'media-stack_media' $vpnId)
+            ConvertFrom-ContainerLine (New-InspectLine '/media-stack-qbittorrent-1' running healthy 0 '2026-11-29T10:06:00.5Z' "container:$vpnId" ('b' * 64))
+            ConvertFrom-ContainerLine (New-InspectLine '/media-stack-prowlarr-1' running healthy 0 '2026-11-29T10:01:00Z' "container:$vpnId" ('c' * 64))
+            ConvertFrom-ContainerLine (New-InspectLine '/media-stack-flaresolverr-1' running '' 0 '2026-11-29T10:06:00Z' "container:$('d' * 64)" ('e' * 64))
+            ConvertFrom-ContainerLine (New-InspectLine '/media-stack-configure-1' exited '' 1 '2026-11-29T10:06:00Z' "container:$vpnId" ('f' * 64))
+            ConvertFrom-ContainerLine (New-InspectLine '/media-stack-sonarr-1' running unhealthy 0 '2026-11-29T10:00:00Z' 'media-stack_media' ('1' * 64))
         )
     }
     It 'parses inspect lines and skips run containers' {
+        $rows.Count | Should -Be 6
         $rows[0].Service | Should -Be 'gluetun'
-        $rows[0].StartedAt | Should -Be ([datetime]::SpecifyKind([datetime]'2026-11-29T10:05:00', [DateTimeKind]::Utc).AddTicks(1234567))
-        ConvertFrom-ContainerLine "/media-stack-configure-run-1a2b3c4d|exited||0|x|none|$('2' * 64)" | Should -BeNullOrEmpty
+        $rows[0].Health | Should -Be 'healthy'
+        $rows[0].StartedAt.ToUniversalTime() | Should -Be ([datetime]::SpecifyKind([datetime]'2026-11-29T10:05:00', [DateTimeKind]::Utc).AddTicks(1234567))
+        ConvertFrom-ContainerLine (New-InspectLine '/media-stack-configure-run-1a2b3c4d' exited '' 0 'x' 'none' ('2' * 64)) | Should -BeNullOrEmpty
         ConvertFrom-ContainerLine 'not|enough' | Should -BeNullOrEmpty
+        ConvertFrom-ContainerLine 'a|b|c|not json' | Should -BeNullOrEmpty
+    }
+    It 'keeps a running container that has no health check (rc1: it was dropped)' {
+        $flare = $rows | Where-Object Service -EQ 'flaresolverr'
+        $flare | Should -Not -BeNullOrEmpty
+        $flare.State | Should -Be 'running'
+        $flare.Health | Should -Be ''
+        $rows[4].ExitCode | Should -Be 1
     }
     It 'finds apps that lost the VPN network (gluetun #405)' {
         $stale = @(Get-StaleVpnDependent $rows)

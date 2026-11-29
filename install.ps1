@@ -728,6 +728,9 @@ function Invoke-InstallStep($State) {
     Get-StackSource $State
     # As text: irm | iex runs under the default execution policy, which blocks dot-sourcing a file.
     . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $root 'panel\common.ps1'))))
+    # A running panel repairs the VPN apps on its own; it must not do that while this runs. The
+    # panel's own Update runs this installer and restarts itself afterwards.
+    if ($env:MEDIA_STACK_PANEL_UPDATE -ne '1' -and (Stop-MediaStackPanel) -gt 0) { $State.PanelStopped = $true }
 
     $State.Step = 'docker'
     Write-Step 'Starting Docker Desktop (if it is not running yet)'
@@ -822,6 +825,18 @@ function Invoke-InstallStep($State) {
         Update-HttpsSetup $root $settings $httpsChoice $use
         Write-Utf8File $envPath (Format-EnvFile $settings)
 
+        $State.Step = 'vpn'
+        Write-Step 'Connecting to Mullvad'
+        $vpnUp = Wait-VpnHealthy -Root $root -OnLine { param($line) Write-Host $line }
+        if (-not $vpnUp.Ok) {
+            Write-Problem $vpnUp.Message
+            if ($vpnUp.Next) { Write-Host $vpnUp.Next }
+            docker compose logs --tail 25 gluetun | Out-Host
+            $State.Message = 'the VPN did not connect (gluetun)'
+            return $false
+        }
+        Write-Host $vpnUp.Message
+
         $State.Step = 'setup'
         Write-Step 'Starting and setting up the apps'
         # Captured as text (stderr too) so a failure can be named; shown line by line.
@@ -868,7 +883,7 @@ function Invoke-InstallStep($State) {
 function Install-MediaStack {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $installRoot = if ($env:MEDIA_STACK_ROOT) { $env:MEDIA_STACK_ROOT } else { Join-Path $env:USERPROFILE 'media-stack' }
-    $state = @{ Root = $installRoot; Step = 'start'; Result = 'failed'; Message = ''; Vpn = ''; Commit = ''; Settings = $null }
+    $state = @{ Root = $installRoot; Step = 'start'; Result = 'failed'; Message = ''; Vpn = ''; Commit = ''; Settings = $null; PanelStopped = $false }
     $logDir = Join-Path $env:LOCALAPPDATA 'media-stack\logs'
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
     $log = Join-Path $logDir ('install-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
@@ -890,7 +905,7 @@ function Install-MediaStack {
     if (-not $ok) {
         Write-Host "`nNothing you set up is lost; run the same line again to continue."
         Write-Host "A log of this run (no passwords in it): $log"
-        if ($state.Settings -and (Test-Path -LiteralPath (Join-Path $state.Root 'panel\panel.ps1'))) {
+        if (($state.Settings -or $state.PanelStopped) -and $env:MEDIA_STACK_PANEL_UPDATE -ne '1' -and (Test-Path -LiteralPath (Join-Path $state.Root 'panel\panel.ps1'))) {
             Write-Host 'The Media Stack page can also fix this: it opens now.'
             Start-MediaStackPanel $state.Root
         }

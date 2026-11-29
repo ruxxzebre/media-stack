@@ -377,7 +377,7 @@ failure (section 2).
 
 | ID | Pass when |
 | --- | --- |
-| INSTALL-A | The log has the final "Done. Open these in your browser" line and "You are connected to Mullvad", no prompt was reached (no "NonInteractive mode" error), and the result file says `"result":"ok"`. Problem lines are listed. |
+| INSTALL-A | The log has the final "Done. Your media stack is ready." line and "You are connected to Mullvad", no prompt was reached (no "NonInteractive mode" error), and the result file says `"result":"ok"`. Problem lines are listed. |
 | INSTALL-A-SETTINGS | INFO: the ports, `DATA_DIR`, HTTPS settings and TZ from `.env` (no secrets) |
 | INSTALL-A-DATADIR | `.env`'s `DATA_DIR` is the test library folder |
 | INSTALL-A-COMMIT | The installed `docker-compose.yml`, Caddyfile, `configure.py`, `smoke.py`, `install.ps1` and `uninstall.ps1` equal the tag's, and `.commit` (if present) is the tag's commit |
@@ -426,7 +426,7 @@ mst resources A
 | KILL-FIREWALL | `docker exec media-stack-qbittorrent-1 curl --interface eth0 https://1.1.1.1/` and, as a control, `curl --interface eth0 http://172.30.0.3:8989/ping` | The internet is unreachable outside the tunnel, while the control (Sonarr on the stack network) answers 200 |
 | KILL-IPV6 | `curl -6 https://ipv6.am.i.mullvad.net/` in qBittorrent | Fails |
 | KILL-STOP | `docker stop media-stack-gluetun-1`, then in qBittorrent `curl -m 10 https://am.i.mullvad.net/ip` and `curl -m 10 http://1.1.1.1/` | Both fail: no egress at all with the VPN container down |
-| KILL-SELF-RECOVER | `docker start media-stack-gluetun-1`, wait for healthy, wait 60 s, then the VPN view from qBittorrent, Prowlarr and FlareSolverr | WARN if they didn't come back on their own (they share gluetun's namespace and can be stranded) |
+| KILL-SELF-RECOVER | `docker start media-stack-gluetun-1`, wait for healthy, then the VPN view from qBittorrent, Prowlarr and FlareSolverr, asked again every 45 s for up to 3.5 min | WARN if they didn't come back on their own. They share gluetun's namespace and can be stranded; the running panel reconnects them within about two minutes, so this passes when the panel is part of the release |
 | KILL-RECOVER | Recorded automatically when they came back on their own | Otherwise apply the documented recovery from section 2 (Re-run setup, or `mst start-install recover` and poll), then run `mst vpn-apps KILL-RECOVER`. Pass when all three have the Mullvad exit again. |
 
 ### 6.3 DNS leaks
@@ -521,8 +521,11 @@ It saves the lines of `panel\panel.ps1` that mention routes, headers, Origin, Ho
 - the header that carries the token (format it as a header line with `{0}` for the token, e.g.
   `X-Panel-Token: {0}`; if the token travels differently, such as a cookie, write that form, e.g.
   `Cookie: token={0}`, and say so in the report);
-- a read-only GET route that needs the token (e.g. `/api/status`);
-- a harmless POST route that needs the token (e.g. the VPN check).
+- a read-only GET route that needs the token (`/api/status`);
+- a harmless POST route that needs the token (`/api/read`; the helper sends it
+  `{"name":"version"}`, the update check, which changes nothing).
+
+For this release that is `mst panel-api "X-Panel-Token: {0}" /api/status /api/read`.
 
 Note the routes and every action you find in the report.
 
@@ -564,6 +567,7 @@ state-changing step.
 | PANEL-UI-DOCKER | Quits Docker Desktop (whale icon by the clock > Quit Docker Desktop), waits until it's gone, then presses **Start Docker** in the panel | `mst health PD`, `mst vpn-apps PANEL-DOCKER-APPS` | Docker starts, the stack comes back healthy, and qBittorrent, Prowlarr and FlareSolverr have the Mullvad exit |
 | PANEL-UI-VPNFILE | Replaces the Mullvad file with the same file (or the same zip) | `mst vpn-apps PANEL-VPNFILE-APPS`, and list the names only of `mullvad-*` items in the temp folder: `Get-ChildItem $env:TEMP -Filter 'mullvad-*' \| Select-Object Name` | The panel reports success, the VPN comes back for all three apps, and no unpacked key files are left in the temp folder |
 | PANEL-UI-RERUN | Presses **Re-run setup** | `mst health PR`, `mst smoke PR` | It finishes, and everything is healthy and wired |
+| PANEL-UI-AUTOUPDATE | Opens Settings > Updates, reads the message, turns "Update on its own" off, then on again | `Get-Content "$env:LOCALAPPDATA\media-stack\update.json"` (no secrets in it) | The message names the installed tag (e.g. "You have the latest version (v1.0.0-rc2)"), the switch starts on, and the file ends with `"auto":true` |
 | PANEL-UI-UPDATE | Presses **Update** | `mst commit-check PANEL-UPDATE-COMMIT` | It finishes with a clear message, and the installed files still match the tag (or the panel said plainly that it moved to a newer release) |
 
 Run `mst panel-reg PANEL-AUTOSTART-AFTER` once more at the end: still one panel process.
@@ -761,7 +765,7 @@ Send them this, with WORK, the tag, the library folder and the Mullvad file name
 > 9. A **User Account Control** prompt for Windows PowerShell asks to make changes (the hosts file).
 >    Click **Yes**.
 > 10. It starts the apps and checks the VPN, ending with "You are connected to Mullvad" in green and
->     "Done. Open these in your browser:". If the panel is part of this release, it may open.
+>     "Done. Your media stack is ready." If the panel is part of this release, it opens.
 > 11. Type `Stop-Transcript` and press Enter. Tell me "Run B done", and anything that surprised or
 >     confused you: questions this list didn't mention, unclear wording, errors in red, how long
 >     it felt.
@@ -1157,7 +1161,8 @@ function Find-Secret([string]$Path) {
         'private key block'      = 'PRIVATE KEY-----'
         'WireGuard key line'     = '(?im)^\s*(PrivateKey|PresharedKey)\s*=\s*(?!\[)\S'
         'WireGuard-style key'    = '(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=])'
-        'hex API key or token'   = '(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{64}|[0-9A-Fa-f]{32})(?![0-9A-Fa-f])'
+        # Not image digests (sha256:...), which are public and fill every compose listing.
+        'hex API key or token'   = '(?<![0-9A-Fa-f])(?<!sha256:)(?:[0-9A-Fa-f]{64}|[0-9A-Fa-f]{32})(?![0-9A-Fa-f])'
         'key=value secret'       = '(?i)\b(x-api-key|api[_-]?key|apikey|access_?token|password|passwd|secret)\b["'']?\s*[:=]\s*["'']?(?![\[$])[^\s"''&,;}<>\]]{4,}'
         'authorization value'    = '(?i)\bauthorization["'']?\s*[:=]\s*(?![\[$])\S'
         '16-digit number'        = '(?<!\d)\d{4}([ -]?)\d{4}\1\d{4}\1\d{4}(?!\d)'
@@ -1567,7 +1572,7 @@ function Test-InstallLog([string]$Label, [string]$Id) {
     $r = Join-Path $Work "$Label-result.json"
     if (Test-Path -LiteralPath $r) { try { $res = [IO.File]::ReadAllText($r) | ConvertFrom-Json } catch { $null = $_ } }
     $prompted = $text -match 'NonInteractive mode|Read and Prompt functionality is not available'
-    $doneLine = $text -match 'Done\. Open these in your browser'
+    $doneLine = $text -match 'Done\. (Your media stack is ready|Open these in your browser)'
     $vpnLine = $text -match 'You are connected to Mullvad'
     $problems = @([regex]::Matches($text, '(?im)^.*(failed|not running|does not see|could not|cannot be|refusing|^error|not recognized|no file at|were not|was not|is still|timed out).*$') |
         ForEach-Object { $_.Value.Trim() } | Select-Object -Unique -First 12)
@@ -1685,13 +1690,18 @@ function Test-KillSwitch {
     $t0 = Get-Date
     do { Start-Sleep -Seconds 5; $h = (docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' media-stack-gluetun-1 2>$null) -join '' } while ($h -ne 'healthy' -and ((Get-Date) - $t0).TotalSeconds -lt 180)
     $secs = [int]((Get-Date) - $t0).TotalSeconds
-    Start-Sleep -Seconds 60
+    # The panel looks for stranded apps about once a minute and recreates them.
+    $t1 = Get-Date
+    do {
+        Start-Sleep -Seconds 45
+        $v = Get-MullvadView 'qbittorrent'
+        $p = Get-MullvadView 'prowlarr'
+        $f = Get-MullvadView 'flaresolverr'
+        $self = $v.Mullvad -and $p.Mullvad -and $f.Mullvad
+    } while (-not $self -and ((Get-Date) - $t1).TotalSeconds -lt 210)
+    $back = [int]((Get-Date) - $t1).TotalSeconds
     Set-Phase 'kill-stop' end | Out-Null
-    $v = Get-MullvadView 'qbittorrent'
-    $p = Get-MullvadView 'prowlarr'
-    $f = Get-MullvadView 'flaresolverr'
-    $self = $v.Mullvad -and $p.Mullvad -and $f.Mullvad
-    Add-Result 'KILL-SELF-RECOVER' (Get-StatusOf $self 'WARN') ('VPN container {0} after {1} s; 60 s later qBittorrent: {2}; Prowlarr: {3}; FlareSolverr: {4}' -f $h, $secs, $v.Text, $p.Text, $f.Text)
+    Add-Result 'KILL-SELF-RECOVER' (Get-StatusOf $self 'WARN') ('VPN container {0} after {1} s; {5} s later qBittorrent: {2}; Prowlarr: {3}; FlareSolverr: {4}' -f $h, $secs, $v.Text, $p.Text, $f.Text, $back)
     if ($self) { Add-Result 'KILL-RECOVER' PASS 'not needed: the apps behind the VPN came back by themselves' }
     else { '== The apps behind the VPN did not come back. Apply the documented recovery (TESTING.md 6.3), then: mst vpn-apps KILL-RECOVER' }
 }
@@ -1940,15 +1950,19 @@ function Test-PanelApi([string]$TokenHeader, [string]$ReadPath, [string]$PostPat
     $bad = $TokenHeader -f ('0' * 64)
     $hello = ((& curl.exe -s -m 10 "$base/api/hello") -join '')
     Add-Result 'PANEL-HELLO' (Get-StatusOf ($hello -match 'media-stack-panel')) 'GET /api/hello answers media-stack-panel'
+    # A body the POST route accepts (the update check), so the allowed control can answer 2xx. In a
+    # file: Windows PowerShell drops the double quotes of a JSON argument to curl.exe.
+    $postBody = Join-Path $Work 'panel-post.json'
+    [IO.File]::WriteAllText($postBody, '{"name":"version"}')
     $c = [ordered]@{
         'no token'                 = Get-Code "$base$ReadPath"
         'wrong token'              = Get-Code "$base$ReadPath" @('-H', $bad)
         'right token'              = Get-Code "$base$ReadPath" @('-H', $h)
         'right token, other Host'  = Get-Code "$base$ReadPath" @('-H', $h, '-H', "Host: evil.example:$port")
-        'POST, evil Origin'        = Get-Code "$base$PostPath" @('-X', 'POST', '-H', $h, '-H', 'Origin: http://evil.example', '-H', 'Content-Type: application/json', '-d', '{}')
-        'POST, Origin null'        = Get-Code "$base$PostPath" @('-X', 'POST', '-H', $h, '-H', 'Origin: null', '-H', 'Content-Type: application/json', '-d', '{}')
-        'POST, own Origin'         = Get-Code "$base$PostPath" @('-X', 'POST', '-H', $h, '-H', "Origin: http://localhost:$port", '-H', 'Content-Type: application/json', '-d', '{}')
-        'POST, no Origin'          = Get-Code "$base$PostPath" @('-X', 'POST', '-H', $h, '-H', 'Content-Type: application/json', '-d', '{}')
+        'POST, evil Origin'        = Get-Code "$base$PostPath" @('-X', 'POST', '-H', $h, '-H', 'Origin: http://evil.example', '-H', 'Content-Type: application/json', '-d', "@$postBody")
+        'POST, Origin null'        = Get-Code "$base$PostPath" @('-X', 'POST', '-H', $h, '-H', 'Origin: null', '-H', 'Content-Type: application/json', '-d', "@$postBody")
+        'POST, own Origin'         = Get-Code "$base$PostPath" @('-X', 'POST', '-H', $h, '-H', "Origin: http://localhost:$port", '-H', 'Content-Type: application/json', '-d', "@$postBody")
+        'POST, no Origin'          = Get-Code "$base$PostPath" @('-X', 'POST', '-H', $h, '-H', 'Content-Type: application/json', '-d', "@$postBody")
         'simple POST, no token'    = Get-Code "$base$PostPath" @('-X', 'POST', '-H', 'Origin: http://evil.example', '-H', 'Content-Type: text/plain', '-d', 'x')
     }
     $line = ($c.Keys | ForEach-Object { "$_=$($c[$_])" }) -join '; '

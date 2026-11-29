@@ -291,7 +291,8 @@ def wait_for(url, deadline, headers=None):
         except (urllib.error.URLError, TimeoutError, ConnectionError):
             pass
         if time.monotonic() >= deadline:
-            raise RuntimeError('Timed out waiting for a service')
+            # Names the address (no secrets in it) so the panel and the support file say which app.
+            raise RuntimeError('Timed out waiting for ' + urllib.parse.urlsplit(url).netloc)
         time.sleep(2)
 
 
@@ -473,6 +474,16 @@ def configure_app(api, name, jellyfin_key):
             'Jellyfin',
             {'host': host.hostname, 'port': host.port, 'useSsl': False, 'apiKey': jellyfin_key,
              'notify': False, 'updateLibrary': True},
+            **{trigger: True for trigger in triggers},
+        )
+        # That notification did not make a brand-new movie folder appear in the first Windows test
+        # (nothing after 5 minutes); a library scan always does, and is cheap for a home library.
+        api.provider(
+            'notification',
+            'Webhook',
+            'Jellyfin library scan',
+            {'url': JELLYFIN + '/Library/Refresh', 'method': 1, 'username': '', 'password': '',
+             'headers': [{'key': 'X-Emby-Token', 'value': jellyfin_key}]},
             **{trigger: True for trigger in triggers},
         )
 

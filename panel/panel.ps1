@@ -45,7 +45,7 @@ $PanelServices = [ordered]@{
     recyclarr = 'Quality profiles (recyclarr)'
     prepare = 'Setup, step 1 (prepare)'
     configure = 'Setup, step 2 (connect the apps)'
-    caddy = 'HTTPS (Caddy)'
+    caddy = 'Web addresses (Caddy)'
     jackett = 'Jackett'
 }
 $PanelCore = 'gluetun', 'qbittorrent', 'prowlarr', 'flaresolverr', 'sonarr', 'radarr', 'jellyfin', 'recyclarr'
@@ -63,6 +63,7 @@ $PanelActions = [ordered]@{
     'uninstall' = 'Uninstall'
     'logon' = 'Starting up after sign-in'
     'vpn-replace' = 'Replace VPN file'
+    'auto-update' = 'Checking for updates'
 }
 $PanelReads = [ordered]@{
     'vpn' = 'Check VPN'
@@ -199,7 +200,7 @@ function Get-PanelRoute {
         '/favicon.ico' = 'GET', 'favicon'; '/gull.svg' = 'GET', 'gull'; '/api/hello' = 'GET', 'hello'; '/api/status' = 'GET', 'status'
         '/api/info' = 'GET', 'info'; '/api/task' = 'GET', 'task'; '/api/bundle' = 'GET', 'bundle'
         '/api/reveal' = 'POST', 'reveal'; '/api/action' = 'POST', 'action'; '/api/read' = 'POST', 'read'
-        '/api/vpn-file' = 'POST', 'vpn-file'; '/api/open-folder' = 'POST', 'open-folder'
+        '/api/vpn-file' = 'POST', 'vpn-file'; '/api/open-folder' = 'POST', 'open-folder'; '/api/settings' = 'POST', 'settings'
     }
     $route = $routes[$Path]
     if (-not $route -or -not (@($routes.Keys) -ccontains $Path)) { return [pscustomobject]@{ Status = 404; Name = $null } }
@@ -311,18 +312,30 @@ function ConvertFrom-DockerTime {
 }
 
 function ConvertFrom-ContainerLine {
-    # One line of `docker inspect --format` (see Get-ContainerRow), or $null for anything else.
+    <#
+    One line of `docker container inspect --format` (see Get-ContainerRow): name|network mode|id|
+    state as JSON. $null for anything else. The state stays JSON because Docker's template fails on
+    a container without a health check ("map has no entry for key Health"), which hid FlareSolverr
+    and recyclarr from the status page and from the VPN repair.
+    #>
     param([string]$Line)
-    $parts = $Line -split '\|'
-    if ($parts.Count -ne 7) { return $null }
+    $parts = $Line -split '\|', 4
+    if ($parts.Count -ne 4 -or $parts[3] -notmatch '^\s*\{') { return $null }
     $name = $parts[0].TrimStart('/')
     if ($name -match '-run-[0-9a-f]+$') { return $null }
+    try { $state = ConvertFrom-Json -InputObject $parts[3] } catch { return $null }
     $service = if ($name -match '^media-stack[-_](.+?)[-_]\d+$') { $Matches[1] } else { $name }
+    $health = ''
+    if ($state.PSObject.Properties['Health'] -and $state.Health -and $state.Health.PSObject.Properties['Status']) { $health = "$($state.Health.Status)" }
     $code = 0
-    $null = [int]::TryParse($parts[3], [ref]$code)
+    if ($state.PSObject.Properties['ExitCode']) { $null = [int]::TryParse("$($state.ExitCode)", [ref]$code) }
+    # PowerShell 7 turns the time into a date already; Windows PowerShell keeps the text.
+    $started = if ($state.PSObject.Properties['StartedAt']) { $state.StartedAt } else { '' }
+    $startedAt = if ($started -is [datetime]) { $started.ToUniversalTime() } else { ConvertFrom-DockerTime "$started" }
+    $status = if ($state.PSObject.Properties['Status']) { "$($state.Status)" } else { '' }
     [pscustomobject]@{
-        Service = $service; State = $parts[1]; Health = $parts[2]; ExitCode = $code
-        StartedAt = (ConvertFrom-DockerTime $parts[4]); NetworkMode = $parts[5]; Id = $parts[6]
+        Service = $service; State = $status; Health = $health; ExitCode = $code
+        StartedAt = $startedAt; NetworkMode = $parts[1]; Id = $parts[2]
     }
 }
 
@@ -577,8 +590,8 @@ function Get-ContainerRow {
     $ids = @($list.Lines | Where-Object { $_ -match '^[0-9a-f]{12,64}$' })
     # The comma keeps an empty list a list; without it the caller would get $null (Docker down).
     if ($ids.Count -eq 0) { return , @() }
-    $format = '{{.Name}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.ExitCode}}|{{.State.StartedAt}}|{{.HostConfig.NetworkMode}}|{{.Id}}'
-    $inspect = Invoke-NativeCapture -FilePath docker -ArgumentList (@('inspect', '--format', $format) + $ids)
+    $format = '{{.Name}}|{{.HostConfig.NetworkMode}}|{{.Id}}|{{json .State}}'
+    $inspect = Invoke-NativeCapture -FilePath docker -ArgumentList (@('container', 'inspect', '--format', $format) + $ids)
     , @($inspect.Lines | ForEach-Object { ConvertFrom-ContainerLine $_ } | Where-Object { $_ })
 }
 
@@ -694,6 +707,42 @@ function Repair-VpnDependent {
     (Invoke-ComposeStep $Task $Root (@('up', '-d', '--force-recreate') + @(Get-VpnDependentName $rows))).Ok
 }
 
+function Repair-StaleVpnDependent {
+    <#
+    Recreates only the apps that lost gluetun's network (it restarted after they started). Runs
+    before anything that waits for them: the setup step waits up to 10 minutes for FlareSolverr,
+    which never answers from a dead network. True when nothing needed it or the repair worked.
+    #>
+    param($Task, [string]$Root)
+    $stale = @(Get-StaleVpnDependent (Get-ContainerRow))
+    if ($stale.Count -eq 0) { return $true }
+    Add-TaskLine $Task ('Reconnecting to the VPN: ' + (@($stale | ForEach-Object { Get-ServiceLabel $_ }) -join ', ') + '.')
+    (Invoke-ComposeStep $Task $Root (@('up', '-d', '--force-recreate', '--no-deps') + $stale)).Ok
+}
+
+function Invoke-VpnWatch {
+    # The panel's background check (about once a minute): reconnects apps stranded by a VPN restart.
+    param($Task, [string]$Root)
+    $rows = Get-ContainerRow
+    $vpn = @($rows | Where-Object { $_ -and $_.Service -eq 'gluetun' }) | Select-Object -First 1
+    $stale = @(Get-StaleVpnDependent $rows)
+    if ($stale.Count -eq 0 -or -not $vpn -or $vpn.Health -ne 'healthy') { return Complete-PanelTask $Task $true 'ok' }
+    Write-MediaStackLog "The VPN restarted; reconnecting $($stale -join ', ')"
+    $up = Invoke-ComposeStep $Task $Root (@('up', '-d', '--force-recreate', '--no-deps') + $stale)
+    Write-MediaStackLog "Reconnect after a VPN restart: $(if ($up.Ok) { 'ok' } else { 'failed: ' + (ConvertTo-PlainError $up.Text) })" -Secret $Task.Secrets
+    Complete-PanelTask $Task $up.Ok 'reconnected'
+}
+
+function Wait-PanelVpn {
+    # Starts the VPN and waits for Mullvad, with progress lines. False (task completed) on failure.
+    param($Task, [string]$Root)
+    Add-TaskLine $Task 'Connecting to Mullvad.'
+    $vpn = Wait-VpnHealthy -Root $Root -OnLine (New-TaskSink $Task)
+    if ($vpn.Ok) { return $true }
+    Complete-PanelTask $Task $false $vpn.Message $vpn.Next
+    $false
+}
+
 function Invoke-SitesScript {
     param($Task, [string]$Root, [string]$Mode)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($PanelSitesScript))
@@ -717,10 +766,45 @@ function Complete-SetupTail {
     # After a successful `up`: reconnect stale VPN apps, check the VPN, complete $Task.
     param($Task, [string]$Root, [string]$Done)
     $null = Repair-VpnDependent $Task $Root
-    Add-TaskLine $Task 'Checking the VPN.'
+    Add-TaskLine $Task 'Checking the VPN (this takes up to 20 seconds).'
     $vpn = Get-VpnCheck $Root
     if ($vpn.Ok) { return Complete-PanelTask $Task $true "$Done $($vpn.Text)" '' $vpn }
     Complete-PanelTask $Task $false "$Done But: $($vpn.Text)" $vpn.Next $vpn
+}
+
+function Get-LatestReleaseTag {
+    <#
+    The newest published release (never a pre-release). Ok is false when GitHub did not answer;
+    Tag is empty when the repository has no release yet (GitHub answers 404).
+    #>
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $release = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$PanelRepo/releases/latest" -TimeoutSec 20 -ErrorAction Stop
+        $tag = "$($release.tag_name)"
+        return [pscustomobject]@{ Ok = $true; Tag = $(if ($tag -match '^v\d[\w.-]*$') { $tag } else { '' }) }
+    } catch {
+        $status = $null
+        try { $status = [int]$_.Exception.Response.StatusCode } catch { $status = $null }
+        if ($status -eq 404) { return [pscustomobject]@{ Ok = $true; Tag = '' } }
+        Write-MediaStackLog "GitHub did not say which release is the latest: $($_.Exception.Message)"
+        [pscustomobject]@{ Ok = $false; Tag = '' }
+    }
+}
+
+function Get-InstalledRef([string]$Root) {
+    $refFile = Join-Path $Root '.ref'
+    if (-not (Test-Path -LiteralPath $refFile -PathType Leaf)) { return '' }
+    $recorded = ([IO.File]::ReadAllText($refFile)).Trim()
+    if ($recorded -match '^[\w./-]+$') { return $recorded }
+    ''
+}
+
+function ConvertTo-ReleaseVersion {
+    # v1.2.3 or v1.2.3-rc4 as a comparable [version]; a release candidate sorts before its release.
+    param([string]$Tag)
+    if ($Tag -notmatch '^v(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?$') { return $null }
+    $candidate = if ($Matches[4]) { [int]$Matches[4] } else { 99999 }
+    New-Object Version ([int]$Matches[1]), ([int]$Matches[2]), ([int]$Matches[3]), $candidate
 }
 
 function Get-PanelUpdateRef([string]$Root) {
@@ -729,55 +813,190 @@ function Get-PanelUpdateRef([string]$Root) {
     a pre-release, never main); an install from a branch follows that branch. MEDIA_STACK_REF wins.
     #>
     if ($env:MEDIA_STACK_REF -match '^[\w./-]+$') { return $env:MEDIA_STACK_REF }
-    $recorded = ''
-    $refFile = Join-Path $Root '.ref'
-    if (Test-Path -LiteralPath $refFile) { $recorded = ([IO.File]::ReadAllText($refFile)).Trim() }
-    if ($recorded -notmatch '^[\w./-]+$') { return $PanelRef }
+    $recorded = Get-InstalledRef $Root
+    if (-not $recorded) { return $PanelRef }
     if ($recorded -notmatch '^v\d') { return $recorded }
-    try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $release = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$PanelRepo/releases/latest" -ErrorAction Stop
-        if ("$($release.tag_name)" -match '^v\d[\w.-]*$') { return $release.tag_name }
-    } catch {
-        Write-MediaStackLog "No latest release found ($($_.Exception.Message)); staying on $recorded"
-    }
+    $latest = Get-LatestReleaseTag
+    if ($latest.Tag) { return $latest.Tag }
     $recorded
 }
 
-function Invoke-UpdateTask {
+function Get-PanelUpdateState {
+    <#
+    What is installed and whether Update would bring something newer. Release installs compare
+    version numbers (Update never goes back to an older release); branch installs compare commits.
+    #>
+    param([string]$Root)
+    $installedRef = Get-InstalledRef $Root
+    $installed = Get-InstalledCommit $Root
+    $state = [ordered]@{ installedRef = $installedRef; installed = "$installed"; latestRef = ''; latest = ''; behind = $false; reachable = $true; release = $false }
+    $have = ConvertTo-ReleaseVersion $installedRef
+    if ($have -and -not ($env:MEDIA_STACK_REF -match '^[\w./-]+$')) {
+        $state.release = $true
+        $latest = Get-LatestReleaseTag
+        $state.reachable = $latest.Ok
+        $want = ConvertTo-ReleaseVersion $latest.Tag
+        $state.latestRef = if ($latest.Tag) { $latest.Tag } else { $installedRef }
+        $state.latest = $state.latestRef
+        $state.behind = [bool]($want -and $want -gt $have)
+        return $state
+    }
+    $target = Get-PanelUpdateRef $Root
+    $commit = Get-LatestCommit $PanelRepo $target
+    $state.latestRef = $target
+    $state.latest = "$commit"
+    $state.reachable = [bool]$commit
+    $state.behind = [bool]($installed -and $commit -and $installed -ne $commit)
+    $state
+}
+
+function Get-UpdateMessage {
+    param($State)
+    $have = if ($State.installedRef -match '^v\d') { $State.installedRef } else { 'this version' }
+    if (-not $State.reachable) { return 'Could not reach GitHub to check for updates.' }
+    if ($State.behind -and $State.release) { return "Version $($State.latestRef) is out (you have $have). Press ""Update""." }
+    if ($State.behind) { return 'A newer version is available. Press "Update".' }
+    if (-not $State.installed -and -not $State.release) { return 'The installed version is not recorded. Press "Update" to be sure you have the latest.' }
+    "You have the latest version ($have)."
+}
+
+# ---------------------------------------------------------------------------------------------
+# Automatic updates (settings in %LOCALAPPDATA%\media-stack\update.json; uninstall removes them)
+
+function Get-UpdatePreferencePath { Join-Path (Get-MediaStackDataDir) 'update.json' }
+
+function ConvertTo-PanelDate {
+    # A saved time (round-trip text, or a date PowerShell 7 already parsed), or $null.
+    param($Value)
+    if ($Value -is [datetime]) { return $Value }
+    $parsed = [datetime]::MinValue
+    if ("$Value" -and [datetime]::TryParse("$Value", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsed)) { return $parsed }
+    $null
+}
+
+function Get-UpdatePreference {
+    $preference = [ordered]@{ auto = $true; checkedAt = ''; triedAt = ''; result = '' }
+    $path = Get-UpdatePreferencePath
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        try {
+            $saved = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($path))
+            foreach ($key in @($preference.Keys)) {
+                if ($saved.PSObject.Properties[$key]) { $preference[$key] = $saved.$key }
+            }
+            $preference.auto = [bool]$preference.auto
+        } catch {
+            Write-MediaStackLog "update.json could not be read; using the defaults: $($_.Exception.Message)"
+        }
+    }
+    $preference
+}
+
+function Set-UpdatePreference {
+    param([hashtable]$Change)
+    $preference = Get-UpdatePreference
+    foreach ($key in $Change.Keys) { $preference[$key] = $Change[$key] }
+    $path = Get-UpdatePreferencePath
+    $null = New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent)
+    Write-Utf8NoBomFile $path (ConvertTo-Json -InputObject $preference -Compress)
+}
+
+function Test-AutoUpdateDue {
+    <#
+    Whether to look for a new release now: at most once a day, at night (02:00-06:00) or in the
+    first half hour after the panel started (sign-in), so a computer that is off at night still
+    gets updates, but never in the middle of an evening film. A failed try waits an hour.
+    #>
+    param([bool]$Auto, [datetime]$Now, $CheckedAt, $TriedAt, [datetime]$PanelStarted)
+    if (-not $Auto) { return $false }
+    if ($TriedAt -and ($Now - $TriedAt).TotalMinutes -lt 60) { return $false }
+    if ($CheckedAt -and ($Now - $CheckedAt).TotalHours -lt 20) { return $false }
+    ($Now.Hour -ge 2 -and $Now.Hour -lt 6) -or ($Now - $PanelStarted).TotalMinutes -lt 30
+}
+
+function Invoke-AutoUpdateTask {
     param($Task, [string]$Root)
-    if (-not (Test-PanelDocker $Task)) { return }
-    $installer = Join-Path (Get-MediaStackDataDir) 'install-latest.ps1'
-    Add-TaskLine $Task 'Downloading the latest installer.'
+    if ((Get-DockerState) -ne 'linux') { return Complete-PanelTask $Task $true 'Docker Desktop is not running; the update check waits.' }
+    $state = Get-PanelUpdateState $Root
+    if (-not $state.reachable) { return Complete-PanelTask $Task $true 'Could not reach GitHub; the update check tries again later.' }
+    Set-UpdatePreference @{ checkedAt = (Get-Date).ToString('o') }
+    # Only installs from a release update on their own; a branch install (testing) waits for a press.
+    if (-not ($state.behind -and $state.release)) { return Complete-PanelTask $Task $true (Get-UpdateMessage $state) }
+    Add-TaskLine $Task "Version $($state.latestRef) is out (you have $($state.installedRef)). Installing it; your settings, VPN file and library are kept."
+    Invoke-UpdateTask $Task $Root
+}
+
+function Invoke-InstallerRef {
+    <#
+    Downloads install.ps1 of $Ref and runs it without questions (MEDIA_STACK_YES), leaving the
+    panel to restart itself (MEDIA_STACK_PANEL_UPDATE). Environment variables are process-wide, so
+    they are removed again; the action lock keeps other actions from starting meanwhile.
+    Downloaded, Ok, Text.
+    #>
+    param($Task, [string]$Root, [string]$Ref)
+    $dir = Get-MediaStackDataDir
+    $installer = Join-Path $dir 'install-latest.ps1'
+    $resultFile = Join-Path $dir 'install-result.json'
+    Add-TaskLine $Task "Downloading the installer of $Ref."
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $bytes = (New-Object Net.WebClient).DownloadData("https://raw.githubusercontent.com/$PanelRepo/$(Get-PanelUpdateRef $Root)/install.ps1")
+        $bytes = (New-Object Net.WebClient).DownloadData("https://raw.githubusercontent.com/$PanelRepo/$Ref/install.ps1")
         [IO.File]::WriteAllBytes($installer, $bytes)
     } catch {
-        return Complete-PanelTask $Task $false 'The update could not be downloaded.' 'Check that this computer is online, then press "Update" again.'
+        return [pscustomobject]@{ Downloaded = $false; Ok = $false; Text = '' }
     }
+    Remove-Item -LiteralPath $resultFile -Force -ErrorAction SilentlyContinue
     $updateLines = New-Object System.Collections.Generic.List[string]
     $updateTask = $Task
-    # install.ps1 runs without questions (MEDIA_STACK_YES) and leaves the panel to restart itself
-    # (MEDIA_STACK_PANEL_UPDATE). Environment variables are process-wide, so they are removed again;
-    # the action lock keeps other actions from starting meanwhile.
     $env:MEDIA_STACK_YES = '1'
     $env:MEDIA_STACK_PANEL_UPDATE = '1'
     $env:MEDIA_STACK_ROOT = $Root
+    $env:MEDIA_STACK_RESULT_FILE = $resultFile
     try {
         $code = Invoke-NativeLine -FilePath (Get-WindowsPowerShellPath) -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $installer) -OnLine {
             param($Line) $updateLines.Add($Line); Add-TaskLine $updateTask $Line
         }
     } finally {
-        Remove-Item Env:MEDIA_STACK_YES, Env:MEDIA_STACK_PANEL_UPDATE, Env:MEDIA_STACK_ROOT -ErrorAction SilentlyContinue
+        Remove-Item Env:MEDIA_STACK_YES, Env:MEDIA_STACK_PANEL_UPDATE, Env:MEDIA_STACK_ROOT, Env:MEDIA_STACK_RESULT_FILE -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
     }
     $text = $updateLines -join "`n"
-    if ($code -eq 0 -and $text -match '(?m)^\s*Done\b') {
-        $Task.RestartPanel = $true
-        return Complete-PanelTask $Task $true 'Updated to the latest version. This page reloads itself in a moment.'
+    $result = $null
+    if (Test-Path -LiteralPath $resultFile) {
+        try { $result = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($resultFile)) } catch { $result = $null }
+        Remove-Item -LiteralPath $resultFile -Force -ErrorAction SilentlyContinue
     }
-    $plain = ConvertTo-PlainError $text
+    $ok = if ($result) { "$($result.result)" -eq 'ok' } else { $code -eq 0 -and $text -match '(?m)^\s*Done\b' }
+    [pscustomobject]@{ Downloaded = $true; Ok = [bool]$ok; Text = $text }
+}
+
+function Invoke-UpdateTask {
+    # Installs what Update follows; when that fails, puts the release that was installed back.
+    param($Task, [string]$Root)
+    if (-not (Test-PanelDocker $Task)) { return }
+    $previous = Get-InstalledRef $Root
+    $target = Get-PanelUpdateRef $Root
+    $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm'
+    $run = Invoke-InstallerRef $Task $Root $target
+    if ($run.Ok) {
+        Set-UpdatePreference @{ result = "$stamp`: updated to $target." }
+        $Task.RestartPanel = $true
+        return Complete-PanelTask $Task $true "Updated to $target. This page reloads itself in a moment."
+    }
+    if (-not $run.Downloaded) {
+        Set-UpdatePreference @{ result = "$stamp`: the update to $target could not be downloaded." }
+        return Complete-PanelTask $Task $false 'The update could not be downloaded.' 'Check that this computer is online, then press "Update" again.'
+    }
+    $plain = ConvertTo-PlainError $run.Text
+    if ((ConvertTo-ReleaseVersion $previous) -and $previous -ne $target) {
+        Add-TaskLine $Task "The update to $target did not finish. Putting $previous back."
+        $back = Invoke-InstallerRef $Task $Root $previous
+        if ($back.Ok) {
+            Set-UpdatePreference @{ result = "$stamp`: the update to $target failed, so $previous was put back." }
+            $Task.RestartPanel = $true
+            return Complete-PanelTask $Task $false "The update to $target did not finish, so $previous was put back and works as before." 'Nothing to do now; it tries again tomorrow. If this keeps happening, press "Download support file" and send the file to whoever set this up.'
+        }
+    }
+    Set-UpdatePreference @{ result = "$stamp`: the update to $target did not finish." }
     if (-not $plain) { $plain = 'Press "Update" again. If it fails again, press "Download support file" and send the file to whoever set this up.' }
     Complete-PanelTask $Task $false 'The update did not finish.' $plain
 }
@@ -891,12 +1110,17 @@ function Invoke-PanelTask {
             'logon' {
                 $start = Start-DockerDesktop -OnLine $sink
                 if (-not $start.Ok) { return Complete-PanelTask $Task $false $start.Message $start.Next }
+                if (-not (Wait-PanelVpn $Task $Root)) { return }
+                $null = Repair-StaleVpnDependent $Task $Root
                 $up = Invoke-ComposeStep $Task $Root @('up', '-d', '--remove-orphans')
                 if (-not $up.Ok) { return Complete-ComposeFailure $Task $Root $up.Text }
                 Complete-SetupTail $Task $Root 'The apps are running.'
             }
             'setup' {
                 if (-not (Test-PanelDocker $Task)) { return }
+                if (-not (Wait-PanelVpn $Task $Root)) { return }
+                $null = Repair-StaleVpnDependent $Task $Root
+                Add-TaskLine $Task 'Starting and connecting the apps. This can take a few minutes.'
                 $up = Invoke-ComposeStep $Task $Root @('up', '-d', '--remove-orphans')
                 if (-not $up.Ok) { return Complete-ComposeFailure $Task $Root $up.Text }
                 Add-TaskLine $Task 'Applying quality profiles.'
@@ -908,6 +1132,7 @@ function Invoke-PanelTask {
                 if (-not (Test-PanelDocker $Task)) { return }
                 $stop = Invoke-ComposeStep $Task $Root @('stop')
                 if (-not $stop.Ok) { return Complete-PanelTask $Task $false 'The apps could not be stopped.' (ConvertTo-PlainError $stop.Text) }
+                if (-not (Wait-PanelVpn $Task $Root)) { return }
                 $up = Invoke-ComposeStep $Task $Root @('up', '-d', '--remove-orphans')
                 if (-not $up.Ok) { return Complete-ComposeFailure $Task $Root $up.Text }
                 Complete-SetupTail $Task $Root 'Everything restarted.'
@@ -927,7 +1152,11 @@ function Invoke-PanelTask {
                 $server = if ($Option.Server) { " (server $($Option.Server))" } else { '' }
                 Add-TaskLine $Task "Saved the new VPN file$server. Restarting the VPN and the apps behind it."
                 $deps = @(Get-VpnDependentName (Get-ContainerRow))
-                $up = Invoke-ComposeStep $Task $Root (@('up', '-d', '--force-recreate', 'gluetun') + $deps)
+                # The VPN first, on its own: a brand-new Mullvad key can take minutes to work.
+                $up = Invoke-ComposeStep $Task $Root @('up', '-d', '--force-recreate', 'gluetun')
+                if (-not $up.Ok) { return Complete-ComposeFailure $Task $Root $up.Text }
+                if (-not (Wait-PanelVpn $Task $Root)) { return }
+                $up = Invoke-ComposeStep $Task $Root (@('up', '-d', '--force-recreate', '--no-deps') + $deps)
                 if (-not $up.Ok) { return Complete-ComposeFailure $Task $Root $up.Text }
                 $up = Invoke-ComposeStep $Task $Root @('up', '-d', '--remove-orphans')
                 if (-not $up.Ok) { return Complete-ComposeFailure $Task $Root $up.Text }
@@ -964,15 +1193,12 @@ function Invoke-PanelTask {
                 Complete-PanelTask $Task ($view.tone -ne 'bad') $view.text $view.next $view
             }
             'version' {
-                $installed = Get-InstalledCommit $Root
-                $latest = Get-LatestCommit $PanelRepo (Get-PanelUpdateRef $Root)
-                $result = [ordered]@{ installed = "$installed"; latest = "$latest"; behind = [bool]($installed -and $latest -and $installed -ne $latest) }
-                if (-not $latest) { return Complete-PanelTask $Task $false 'Could not reach GitHub to check for updates.' '' $result }
-                if (-not $installed) { return Complete-PanelTask $Task $true 'The installed version is not recorded. Press "Update" to be sure you have the latest.' '' $result }
-                if ($result.behind) { return Complete-PanelTask $Task $true 'A newer version is available. Press "Update".' '' $result }
-                Complete-PanelTask $Task $true 'This is the latest version.' '' $result
+                $state = Get-PanelUpdateState $Root
+                Complete-PanelTask $Task $state.reachable (Get-UpdateMessage $state) '' $state
             }
+            'auto-update' { Invoke-AutoUpdateTask $Task $Root }
             'bundle' { Invoke-BundleTask $Task $Root }
+            'watch' { Invoke-VpnWatch $Task $Root }
             default { Complete-PanelTask $Task $false "Unknown task $Name." }
         }
     } catch {
@@ -1022,6 +1248,7 @@ function New-PanelState {
         Files = @((Join-Path $PSScriptRoot 'common.ps1'), (Join-Path $PSScriptRoot 'panel.ps1'))
         Secrets = @(Get-MediaStackSecret $Root); Jobs = @{}; Action = $null; StatusJob = $null; Status = $null
         StatusAt = $null; Pool = $null; Quit = $false; Restart = $false; RestartAt = $null
+        WatchJob = $null; WatchAt = (Get-Date); StartedAt = (Get-Date); AutoAt = (Get-Date)
     }
 }
 
@@ -1135,6 +1362,10 @@ function Get-PanelInfo {
     [ordered]@{
         user = $(if ($settings['JELLYFIN_USER']) { $settings['JELLYFIN_USER'] } else { 'admin' })
         hasPassword = [bool]$settings['JELLYFIN_PASSWORD']
+        viewer = $(if ($settings['JELLYFIN_VIEWER_USER']) { $settings['JELLYFIN_VIEWER_USER'] } else { 'tv' })
+        hasViewerPassword = [bool]$settings['JELLYFIN_VIEWER_PASSWORD']
+        autoUpdate = (Get-UpdatePreference).auto
+        updateResult = "$((Get-UpdatePreference).result)"
         passwordFile = (Join-Path $Panel.Root '.env')
         library = $library; root = $Panel.Root
         lan = @($lan | ForEach-Object { "http://${_}:$(Get-PanelAppPort $settings 'jellyfin')" })
@@ -1182,8 +1413,11 @@ function Invoke-PanelRequest {
         }
         'info' { return New-PanelResponse 200 (Get-PanelInfo $Panel) }
         'reveal' {
-            Write-MediaStackLog 'The Jellyfin password was shown on the page.'
-            return New-PanelResponse 200 ([ordered]@{ password = "$((Read-MediaStackEnv $Panel.Root)['JELLYFIN_PASSWORD'])" })
+            $body = ConvertFrom-PanelJson $Request.Body
+            $viewer = "$($body.who)" -eq 'viewer'
+            $setting = if ($viewer) { 'JELLYFIN_VIEWER_PASSWORD' } else { 'JELLYFIN_PASSWORD' }
+            Write-MediaStackLog "The Jellyfin $(if ($viewer) { 'TV' } else { 'admin' }) password was shown on the page."
+            return New-PanelResponse 200 ([ordered]@{ password = "$((Read-MediaStackEnv $Panel.Root)[$setting])" })
         }
         'task' {
             $id = "$($Request.Query['id'])"
@@ -1223,9 +1457,21 @@ function Invoke-PanelRequest {
                 }
                 $option = @{ Service = "$($body.service)"; Lines = $lines }
             }
-            $running = @($Panel.Jobs.Values | Where-Object { $_.Task.Kind -eq 'read' -and -not $_.Task.Done }).Count
-            if ($running -ge 3) { return New-PanelResponse 429 ([ordered]@{ error = 'The panel is busy. Try again in a moment.' }) }
+            $active = @($Panel.Jobs.Values | Where-Object { $_.Task.Kind -eq 'read' -and -not $_.Task.Done })
+            # The same question already being answered (the page asks for the VPN and sites on load).
+            $same = $active | Where-Object { $_.Task.Name -eq $name -and $name -ne 'logs' } | Select-Object -First 1
+            if ($same) { return New-PanelResponse 202 ([ordered]@{ task = $same.Id }) }
+            if ($active.Count -ge 4) { return New-PanelResponse 429 ([ordered]@{ error = 'The panel is busy. Try again in a moment.' }) }
             return New-PanelResponse 202 ([ordered]@{ task = (Start-PanelJob $Panel $name 'read' $option).Id })
+        }
+        'settings' {
+            $body = ConvertFrom-PanelJson $Request.Body
+            if (-not $body -or -not $body.PSObject.Properties['autoUpdate'] -or $body.autoUpdate -isnot [bool]) {
+                return New-PanelResponse 400 ([ordered]@{ error = 'Unknown setting.' })
+            }
+            Set-UpdatePreference @{ auto = [bool]$body.autoUpdate }
+            Write-MediaStackLog "Automatic updates turned $(if ($body.autoUpdate) { 'on' } else { 'off' })."
+            return New-PanelResponse 200 ([ordered]@{ autoUpdate = [bool]$body.autoUpdate })
         }
         'open-folder' {
             $body = ConvertFrom-PanelJson $Request.Body
@@ -1326,6 +1572,29 @@ function Update-PanelHousekeeping {
             try { $null = $statusJob.PowerShell.BeginStop($null, $null) } catch { $null = $_ }
             $Panel.StatusJob = $null
             $Panel.StatusAt = $now
+        }
+    }
+    # About once a minute, while no action runs: reconnect apps a VPN restart left without network.
+    $watchJob = $Panel.WatchJob
+    if ($watchJob) {
+        if ($watchJob.Collected -or ($now - $watchJob.Task.Started).TotalMinutes -gt 5) {
+            if (-not $watchJob.Collected) { try { $null = $watchJob.PowerShell.BeginStop($null, $null) } catch { $null = $_ } }
+            $Panel.Jobs.Remove($watchJob.Id)
+            $Panel.WatchJob = $null
+            $Panel.WatchAt = $now
+        }
+    } elseif ($Panel.Pool -and -not (Test-PanelBusy $Panel) -and -not $Panel.RestartAt -and ($now - $Panel.WatchAt).TotalSeconds -ge 60) {
+        $Panel.WatchJob = Start-PanelJob $Panel 'watch' 'watch'
+    }
+    # Automatic updates: looked at once a minute; Test-AutoUpdateDue says when to actually check.
+    if ($Panel.Pool -and -not $Panel.WatchJob -and -not (Test-PanelBusy $Panel) -and -not $Panel.RestartAt -and ($now - $Panel.AutoAt).TotalSeconds -ge 60) {
+        $Panel.AutoAt = $now
+        $preference = Get-UpdatePreference
+        # Only installs from a release update on their own (a branch install is someone testing).
+        $release = [bool](ConvertTo-ReleaseVersion (Get-InstalledRef $Panel.Root))
+        if ($release -and (Test-AutoUpdateDue $preference.auto $now (ConvertTo-PanelDate $preference.checkedAt) (ConvertTo-PanelDate $preference.triedAt) $Panel.StartedAt)) {
+            Set-UpdatePreference @{ triedAt = $now.ToString('o') }
+            $Panel.Action = Start-PanelJob $Panel 'auto-update' 'action'
         }
     }
     if ($Panel.RestartAt -and $now -ge $Panel.RestartAt -and -not (Test-PanelBusy $Panel)) {

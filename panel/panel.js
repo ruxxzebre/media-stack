@@ -641,8 +641,14 @@
       if (appUrls[link.getAttribute('data-app')]) link.href = appUrl(link.getAttribute('data-app'), link.getAttribute('data-path'));
     });
     all('.jf-user').forEach((element) => { element.textContent = info.user; });
+    all('.jf-viewer').forEach((element) => { element.textContent = info.viewer || 'tv'; });
     byId('jf-file').textContent = info.passwordFile;
-    byId('reveal').hidden = !info.hasPassword;
+    all('.reveal[data-who="admin"]').forEach((button) => { button.hidden = !info.hasPassword; });
+    byId('viewer-login').hidden = !info.hasViewerPassword;
+    byId('viewer-row').hidden = !info.hasViewerPassword;
+    byId('auto-update').checked = info.autoUpdate !== false;
+    byId('update-result').hidden = !info.updateResult;
+    byId('update-result').textContent = info.updateResult ? 'Last update: ' + info.updateResult : '';
     byId('lan').hidden = !info.lan.length;
     byId('no-lan').hidden = !!info.lan.length;
     const lan = byId('lan-list');
@@ -700,16 +706,28 @@
     byId('bundle').addEventListener('click', downloadBundle);
     byId('activity-close').addEventListener('click', () => { byId('activity').hidden = true; });
 
-    byId('reveal').addEventListener('click', async () => {
-      const shown = byId('jf-password');
-      if (!shown.hidden) { shown.hidden = true; shown.textContent = ''; byId('reveal').textContent = 'Show'; return; }
+    byId('auto-update').addEventListener('change', async (event) => {
+      const box = event.target;
       try {
-        shown.textContent = (await api('POST', '/api/reveal', {})).password;
-        byId('reveal').textContent = 'Hide';
+        await api('POST', '/api/settings', { autoUpdate: box.checked });
       } catch (error) {
-        shown.textContent = error.message;
+        box.checked = !box.checked;
+        byId('version-text').textContent = error.message;
       }
-      shown.hidden = false;
+    });
+
+    all('.reveal').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const shown = byId(button.getAttribute('data-target'));
+        if (!shown.hidden) { shown.hidden = true; shown.textContent = ''; button.textContent = 'Show'; return; }
+        try {
+          shown.textContent = (await api('POST', '/api/reveal', { who: button.getAttribute('data-who') })).password;
+          button.textContent = 'Hide';
+        } catch (error) {
+          shown.textContent = error.message;
+        }
+        shown.hidden = false;
+      });
     });
 
     byId('vpn-form').addEventListener('submit', async (event) => {

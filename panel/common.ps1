@@ -255,8 +255,12 @@ function Get-GluetunAdvice {
     if ($LogText -match '/dev/net/tun|operation not permitted') {
         return 'Docker could not create the VPN connection. Restart Docker Desktop (or the computer), then press "Re-run setup".'
     }
-    if ($LogText -match 'no such host|network is unreachable|i/o timeout.*:53') {
+    if ($LogText -match 'network is unreachable|no route to host') {
         return 'The internet connection seems to be down. Check that this computer is online.'
+    }
+    if ($LogText -match 'lookup \S+.*i/o timeout|PMTUD failed|failed to pass the healthcheck') {
+        # The tunnel came up but nothing goes through it (seen on the first test install).
+        return 'Mullvad is not answering through this VPN file yet. A file made in the last few minutes can take up to 5 minutes to start working: wait, then try again. If the same file is switched on somewhere else (the WireGuard or Mullvad app, on this or another device), turn it off there; one file works in one place at a time. Still failing? The account may be out of time or the key was removed (Mullvad allows 5 devices): make a new file at mullvad.net and use "Replace VPN file".'
     }
     'Mullvad did not answer. The account may be out of time, or this key was removed (Mullvad allows 5 devices). Make a new WireGuard file at mullvad.net, then use "Replace VPN file".'
 }
@@ -346,7 +350,8 @@ function ConvertTo-RedactedText {
     <#
     $Text with secrets hidden: each literal in $Secret (the Jellyfin password, the VPN key, the
     panel token), WireGuard keys, Servarr API keys (32 hex digits) and values after api_key=,
-    password=, token= and similar.
+    password=, token= and similar. Also personal details: the Windows user and computer name, the
+    user folder and email addresses.
     #>
     param([string]$Text, [string[]]$Secret = @())
     if (-not $Text) { return $Text }
@@ -354,11 +359,64 @@ function ConvertTo-RedactedText {
     foreach ($literal in @($Secret | Where-Object { $_ -and $_.Length -ge 3 } | Sort-Object Length -Descending)) {
         $out = $out.Replace($literal, '[hidden]')
     }
+    if ($env:USERPROFILE -and $env:USERPROFILE.Length -ge 4) {
+        foreach ($form in @($env:USERPROFILE, ($env:USERPROFILE -replace '\\', '/'))) {
+            $out = [regex]::Replace($out, [regex]::Escape($form), '%USERPROFILE%', 'IgnoreCase')
+        }
+    }
+    $out = $out -replace '(?i)([\\/]Users[\\/])(?!Public\b|Default\b)[^\\/\s"'':;|]+', '$1[user]'
+    foreach ($name in @($env:USERNAME, $env:COMPUTERNAME) | Where-Object { $_ -and $_.Length -ge 3 }) {
+        $out = [regex]::Replace($out, '(?<![\w-])' + [regex]::Escape($name) + '(?![\w-])', '[name]', 'IgnoreCase')
+    }
+    $out = $out -replace '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}', '[email]'
+    $out = $out -replace '(?i)\b(private key|preshared key)(\s*:\s*)\S+', '$1$2[hidden]'
     $out = $out -replace '(?im)^(\s*(PrivateKey|PresharedKey)\s*=\s*).+$', '$1[hidden]'
     $out = $out -replace '(?i)(x-api-key|authorization|x-emby-token|x-mediabrowser-token)(\s*[:=]\s*)\S+', '$1$2[hidden]'
     $out = $out -replace '(?i)\b(api[_-]?key|apikey|password|passwd|pw|token|access_token|secret|privatekey)(["'']?\s*[:=]\s*["'']?)[^\s"''&,;}]+', '$1$2[hidden]'
     $out = $out -replace '(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=])', '[hidden-key]'
     $out -replace '(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])', '[hidden-key]'
+}
+
+function Wait-VpnHealthy {
+    <#
+    Starts the VPN container and waits until gluetun says it is connected. A brand-new Mullvad key
+    can take a few minutes to work on every server (the first test install failed after 40 s on
+    exactly that), so this waits up to $TimeoutSeconds, saying so every 30 s. Ok, Message, Next.
+    #>
+    param([string]$Root, [int]$TimeoutSeconds = 420, [scriptblock]$OnLine = {})
+    Push-Location -LiteralPath $Root
+    try {
+        $up = Invoke-NativeCapture -FilePath docker -ArgumentList @('compose', 'up', '-d', 'gluetun')
+        if ($up.Code -ne 0) { return New-MediaStackResult $false 'The VPN could not start.' (ConvertTo-PlainError $up.Text) }
+        $started = Get-Date
+        $said = $started
+        while ($true) {
+            $health = ''
+            $id = @((Invoke-NativeCapture -FilePath docker -ArgumentList @('compose', 'ps', '-q', 'gluetun')).Lines | Where-Object { $_ -match '^[0-9a-f]{12,64}$' }) | Select-Object -First 1
+            if ($id) {
+                $json = @((Invoke-NativeCapture -FilePath docker -ArgumentList @('container', 'inspect', '--format', '{{json .State}}', $id)).Lines | Where-Object { $_ -match '^\s*\{' }) | Select-Object -First 1
+                if ($json) {
+                    try {
+                        $state = ConvertFrom-Json -InputObject $json
+                        if ($state.PSObject.Properties['Health'] -and $state.Health) { $health = "$($state.Health.Status)" }
+                        elseif ("$($state.Status)" -eq 'running') { $health = 'healthy' }
+                    } catch { $health = '' }
+                }
+            }
+            if ($health -eq 'healthy') { return New-MediaStackResult $true 'Connected to Mullvad.' }
+            $elapsed = ((Get-Date) - $started).TotalSeconds
+            if ($elapsed -ge $TimeoutSeconds) { break }
+            if (((Get-Date) - $said).TotalSeconds -ge 30) {
+                & $OnLine ('Still connecting to Mullvad ({0:N0} s). A Mullvad file made in the last few minutes can take up to 5 minutes to start working.' -f $elapsed)
+                $said = Get-Date
+            }
+            Start-Sleep -Seconds 5
+        }
+        $logs = Invoke-NativeCapture -FilePath docker -ArgumentList @('compose', 'logs', '--no-color', '--tail', '80', 'gluetun')
+        New-MediaStackResult $false 'The VPN did not connect to Mullvad.' (Get-GluetunAdvice $logs.Text)
+    } finally {
+        Pop-Location
+    }
 }
 
 function Read-MediaStackEnv {

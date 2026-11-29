@@ -77,8 +77,8 @@ function Get-RemovalPlan([string]$Root, [string]$DataDir, [string[]]$Children) {
         return [pscustomobject]@{ WholeFolder = $true; Delete = @() }
     }
     if (Test-PathInside $Root $DataDir) {
-        $known = '.env', 'gluetun', 'configure', 'recyclarr', 'caddy', 'https', 'panel', 'docker-compose.yml', 'install.ps1',
-            'uninstall.ps1', 'README.md', 'TESTING.md', 'LICENSE', '.commit', '.ref', 'tests', '.github', '.git', '.gitignore', '.gitattributes'
+        $known = '.env', 'gluetun', 'configure', 'recyclarr', 'caddy', 'https', 'panel', 'bin', 'docker-compose.yml', 'install.ps1',
+            'uninstall.ps1', 'README.md', 'TESTING.md', 'LICENSE', 'renovate.json', '.commit', '.ref', 'tests', '.github', '.git', '.gitignore', '.gitattributes'
         $delete = @($Children | Where-Object { $_ -in $known })
     } else {
         $delete = @($Children | Where-Object { -not (Test-PathInside $DataDir (Join-Path $Root $_)) })

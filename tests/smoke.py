@@ -32,6 +32,7 @@ for name, (base, root, _, _) in c.APPS.items():
     check(any(f['path'].rstrip('/') == root for f in api.request('rootfolder')), name + ' has root folder ' + root)
     check('qBittorrent' in names(api, 'downloadclient'), name + ' has qBittorrent')
     check('Jellyfin' in names(api, 'notification'), name + ' notifies Jellyfin')
+    check('Jellyfin library scan' in names(api, 'notification'), name + ' starts a Jellyfin library scan on import')
     check(profiles[name] in names(api, 'qualityprofile'), name + ' has the recyclarr profile ' + profiles[name])
     deadline = c.time.monotonic() + 90  # Prowlarr pushes indexers in the background
     while not api.request('indexer') and c.time.monotonic() < deadline:
