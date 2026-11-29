@@ -214,7 +214,7 @@ function Install-MediaStack {
         }
 
         Write-Step 'Applying quality profiles'
-        docker compose run --rm recyclarr sync
+        docker compose exec -T recyclarr recyclarr sync
         if ($LASTEXITCODE -ne 0) { Write-Problem 'Quality profiles were not applied this time; they retry daily.' }
 
         Write-Step 'Checking the VPN'

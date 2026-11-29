@@ -304,12 +304,13 @@ def seed_preferences(http):
 # Public indexers kept present in Prowlarr, by definition name, with the tags they need. A missing
 # one is added; an existing one keeps the user's settings; indexers the user adds are never
 # touched. forceSave: a site that is down today must not stop setup.
+# Prowlarr only calls FlareSolverr when a site answers with a challenge, so every one has the tag.
 PUBLIC_INDEXERS = {
     '1337x': ['flaresolverr'],
-    'Knaben': [],
-    'limetorrents': [],
-    'thepiratebay': [],
-    'torrentdownload': [],
+    'Knaben': ['flaresolverr'],
+    'limetorrents': ['flaresolverr'],
+    'thepiratebay': ['flaresolverr'],
+    'torrentdownload': ['flaresolverr'],
 }
 
 
@@ -333,8 +334,12 @@ def ensure_indexers(api, tags):
             api.request('indexer?forceSave=true', indexer, 'POST')
             added.append(name)
         except urllib.error.HTTPError as error:
-            # One site must not stop the install; the next run retries it.
-            print('Prowlarr: could not add %s: %s' % (name, validation_errors(error)), flush=True)
+            # Prowlarr tests an enabled indexer even with forceSave. A site that refuses today is
+            # added switched off, so the user can turn it on in Prowlarr when it works again.
+            print('Prowlarr: %s refused (%s); added it switched off' % (name, validation_errors(error)), flush=True)
+            indexer['enable'] = False
+            api.request('indexer?forceSave=true', indexer, 'POST')
+            added.append(name + ' (off)')
     return added
 
 

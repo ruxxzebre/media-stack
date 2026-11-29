@@ -24,7 +24,7 @@ jobs:
       - name: Start and set up
         run: docker compose up -d
       - name: Quality profiles
-        run: docker compose run --rm recyclarr sync
+        run: docker compose exec -T recyclarr recyclarr sync
       - name: Check the wiring
         run: docker compose run --rm -v "$PWD/tests:/tests:ro" --entrypoint python3 configure /tests/smoke.py
       - name: Setup again changes nothing
