@@ -72,8 +72,8 @@ function Get-RemovalPlan([string]$Root, [string]$DataDir, [string[]]$Children) {
         return [pscustomobject]@{ WholeFolder = $true; Delete = @() }
     }
     if (Test-PathInside $Root $DataDir) {
-        $known = '.env', 'gluetun', 'configure', 'recyclarr', 'caddy', 'https', 'docker-compose.yml', 'install.ps1',
-            'uninstall.ps1', 'README.md', 'tests', '.github', '.git', '.gitignore', '.gitattributes'
+        $known = '.env', 'gluetun', 'configure', 'recyclarr', 'caddy', 'https', 'panel', 'docker-compose.yml', 'install.ps1',
+            'uninstall.ps1', 'README.md', 'TESTING.md', 'LICENSE', '.commit', 'tests', '.github', '.git', '.gitignore', '.gitattributes'
         $delete = @($Children | Where-Object { $_ -in $known })
     } else {
         $delete = @($Children | Where-Object { -not (Test-PathInside $DataDir (Join-Path $Root $_)) })
@@ -258,13 +258,18 @@ function Update-HostsFile {
         '$text = if (Test-Path -LiteralPath $path) { [IO.File]::ReadAllText($path) } else { '''' }'
         "[IO.File]::WriteAllText(`$path, (Set-HostsBlock `$text @($list)), (New-Object Text.UTF8Encoding `$false))"
     ) -join "`n"
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    # A small script run with -File: an encoded command under RunAs looks like malware to antivirus.
+    $script = Join-Path ([IO.Path]::GetTempPath()) ('media-stack-hosts-' + [guid]::NewGuid() + '.ps1')
+    [IO.File]::WriteAllText($script, $command, (New-Object Text.UTF8Encoding $false))
     $shell = (Get-Process -Id $PID).Path
     try {
-        Start-Process -FilePath $shell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded -ErrorAction Stop
+        Start-Process -FilePath $shell -Verb RunAs -Wait -WindowStyle Hidden -ErrorAction Stop -ArgumentList @(
+            '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"")
     } catch {
         Write-Problem "The hosts file was not changed: $($_.Exception.Message)"
         return $false
+    } finally {
+        Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
     }
     $after = if (Test-Path -LiteralPath $path) { [IO.File]::ReadAllText($path) } else { '' }
     (Set-HostsBlock $after $Names) -ceq $after
@@ -335,6 +340,27 @@ function Remove-HttpsSetup([string]$Root, $Problems) {
     }
 }
 
+function Remove-MediaStackPanel([string]$Root) {
+    # Stops the panel and removes its Run key, shortcuts, token and logs. Uses the panel's own
+    # helper when the install folder still has it (loaded as text: the default execution policy
+    # blocks dot-sourcing a downloaded file), else removes the same things directly.
+    $common = Join-Path $Root 'panel\common.ps1'
+    if (Test-Path -LiteralPath $common) {
+        try {
+            . ([scriptblock]::Create([IO.File]::ReadAllText($common)))
+            Unregister-MediaStackPanel
+            return
+        } catch {
+            Write-Host "The page's own clean-up failed ($($_.Exception.Message)); removing its files directly."
+        }
+    }
+    Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'MediaStackPanel' -ErrorAction SilentlyContinue
+    foreach ($folder in [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')) {
+        if ($folder) { Remove-Item -LiteralPath (Join-Path $folder 'Media Stack.lnk') -Force -ErrorAction SilentlyContinue }
+    }
+    if ($env:LOCALAPPDATA) { Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'media-stack') -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 function Remove-TempLeftover {
     # The installer unpacks into the temp folder and cleans up after itself, except when a
     # Mullvad zip was refused part-way, which leaves the unpacked files (with the key) behind.
@@ -399,6 +425,8 @@ function Uninstall-MediaStack {
     }
 
     Remove-HttpsSetup $root $problems
+    Write-Step 'Removing the Media Stack page (its autostart, shortcuts and logs)'
+    Remove-MediaStackPanel $root
 
     if ($present) {
         Write-Step "Removing $root"

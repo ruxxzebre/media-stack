@@ -197,3 +197,45 @@ Describe 'Get-StackAddress' {
         (Get-StackAddress $settings | Where-Object Name -EQ 'jellyfin').Urls[0] | Should -Be 'https://jellyfin.media.app:444'
     }
 }
+
+Describe 'Unattended answers' {
+    BeforeEach {
+        $script:conf = Join-Path $TestDrive 'mullvad-se.conf'
+        [IO.File]::WriteAllText($conf, $sample)
+        $env:MEDIA_STACK_VPN_FILE = $conf
+    }
+    AfterEach {
+        Remove-Item Env:MEDIA_STACK_VPN_FILE, Env:MEDIA_STACK_HTTPS, Env:MEDIA_STACK_HTTPS_CERT -ErrorAction SilentlyContinue
+    }
+
+    It 'takes the VPN file from MEDIA_STACK_VPN_FILE without asking' {
+        Read-MullvadFile | Should -Match '(?m)^Address = 10\.64\.1\.2/32$'
+    }
+
+    It 'stops with a message instead of asking again when that file is wrong' {
+        $env:MEDIA_STACK_VPN_FILE = Join-Path $TestDrive 'missing.conf'
+        { Read-MullvadFile } | Should -Throw '*No file*'
+    }
+
+    It 'reads the HTTPS choice from MEDIA_STACK_HTTPS' {
+        $env:MEDIA_STACK_HTTPS = 'Media.App'
+        (Read-HttpsChoice ([ordered]@{})).Domain | Should -Be 'media.app'
+        $env:MEDIA_STACK_HTTPS = 'off'
+        (Read-HttpsChoice ([ordered]@{ HTTPS_DOMAIN = 'media.app' })).Domain | Should -Be ''
+        $env:MEDIA_STACK_HTTPS = ''
+        Read-HttpsChoice ([ordered]@{}) | Should -BeNullOrEmpty
+        $env:MEDIA_STACK_HTTPS = 'not a domain'
+        { Read-HttpsChoice ([ordered]@{}) } | Should -Throw '*MEDIA_STACK_HTTPS*'
+    }
+}
+
+Describe 'New-StackPassword' {
+    It 'makes passwords of the asked length from unambiguous characters, different each time' {
+        $one = New-StackPassword
+        $one.Length | Should -Be 16
+        $one | Should -Match '^[a-km-zA-HJ-NP-Z2-9]+$'
+        New-StackPassword 10 | Should -HaveCount 1
+        (New-StackPassword).Length | Should -Be 16
+        New-StackPassword | Should -Not -Be $one
+    }
+}
