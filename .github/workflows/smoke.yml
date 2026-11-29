@@ -39,8 +39,9 @@ jobs:
         run: |
           label=label=com.docker.compose.project=media-stack
           data="$RUNNER_TEMP/data"
-          mkdir -p "$data/media/tv"
-          echo keep > "$data/media/tv/episode.mkv"
+          sudo mkdir -p "$data/media/tv"
+          # prepare gave the library to uid 1000 (the apps); the runner is another user.
+          echo keep | sudo tee "$data/media/tv/episode.mkv" > /dev/null
           # A copy, so the checkout (and the Logs step) survives; COMPOSE_FILE's relative paths
           # resolve inside the copy, so `compose down` sees the same files as `compose up`.
           root="$RUNNER_TEMP/media-stack-uninstall"
